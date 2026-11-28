@@ -1,0 +1,61 @@
+# docker/compose.yaml
+# ===================
+# Convenience definitions for building and running the two images.
+# Build context is the project root (..), so the Dockerfiles can copy the
+# source files.
+#
+#   Peers (Windows/Mac/Linux):   docker compose -f docker/compose.yaml up peer
+#                                then open http://localhost:8501
+#
+#   MITM (Ubuntu + GPU):         usually run with `docker run` so you can pass
+#                                per-demo arguments (see Dockerfile.mitm header).
+#                                The service below builds the image and runs a
+#                                PASSIVE proxy using env vars RECEIVER_IP / PORTS.
+#
+# The two services use different networking on purpose: the peer publishes ports
+# through Docker's normal bridge, while the MITM uses the host network so it sees
+# the LAN directly and receives the iptables-redirected traffic.
+
+services:
+  # ---- Sender/Receiver peer ------------------------------------------------
+  peer:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.peer
+    image: peer
+    ports:
+      - "8501:8501"     # Streamlit UI  -> open http://localhost:8501
+      - "12347:12347"   # TCP voice port, reachable from the hotspot LAN
+
+  # ---- MITM proxy + XTTS ---------------------------------------------------
+  mitm:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.mitm
+    image: mitm
+    network_mode: host          # see the LAN directly; receive redirected traffic
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - ../captures:/app/captures   # intercepted/substituted audio lands here
+    # GPU access (needs the NVIDIA Container Toolkit installed on the host):
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # Default run = PASSIVE proxy. Set RECEIVER_IP in your shell first, e.g.
+    #   RECEIVER_IP=192.168.43.20 docker compose -f docker/compose.yaml up mitm
+    # For the ACTIVE demo, prefer `docker run` so you can add --fake-text.
+    command:
+      - "--target-host"
+      - "${RECEIVER_IP:-127.0.0.1}"
+      - "--listen-port"
+      - "8888"
+      - "--target-port"
+      - "12347"
+      - "--mode"
+      - "passive"

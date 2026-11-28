@@ -13,11 +13,11 @@ forwards it to the receiver — who plays it believing it is genuine.
 
 | Role | Device | OS | Hardware | What it runs |
 |------|--------|----|----|--------------|
-| **Sender** | You | Windows or Mac | mic | `peer.py` (GUI): record → encrypt → send |
+| **Sender** | You | Windows or Mac | mic | `peer_app.py` (GUI): record → encrypt → send |
 | **MITM** | Partner | Ubuntu | GTX 1050 Ti | WiFi/ARP tools + `mitm_proxy.py` + XTTS-v2 (GPU) |
-| **Receiver** | Participant | Windows or Mac | speakers | `peer.py` (GUI): receive → decrypt → play |
+| **Receiver** | Participant | Windows or Mac | speakers | `peer_app.py` (GUI): receive → decrypt → play |
 
-The Sender/Receiver app is one program (`peer.py`) that can **both send and receive**
+The Sender/Receiver app is one program (`peer_app.py`) that can **both send and receive**
 (full-duplex), satisfying the rubric's "two directions" requirement. The attack targets
 the Sender → Receiver direction.
 
@@ -33,7 +33,7 @@ the Sender → Receiver direction.
           ┌─────▼─────┐     ┌─────▼──────┐     ┌─────▼─────┐
           │  SENDER   │     │    MITM     │     │ RECEIVER  │
           │ (Win/Mac) │     │  (Ubuntu)   │     │ (Win/Mac) │
-          │  peer.py  │     │  bettercap  │     │  peer.py  │
+          │ peer_app  │     │  bettercap  │     │ peer_app  │
           │           │     │ mitm_proxy  │     │           │
           │           │     │ XTTS (GPU)  │     │           │
           └───────────┘     └─────────────┘     └───────────┘
@@ -78,7 +78,7 @@ PAYLOAD:
 Project/
 ├── crypto_core.py           # AES-GCM encrypt/decrypt + key/nonce gen  (SHARED)
 ├── protocol.py              # pack/unpack the wire header              (SHARED)
-├── peer.py                  # Sender/Receiver GUI (Tkinter)            (Win/Mac)
+├── peer_app.py              # Sender/Receiver UI (Streamlit + raw TCP)  (any OS)
 ├── mitm/
 │   ├── mitm_proxy.py        # transparent proxy: passive + active attack
 │   ├── voice_clone.py       # XTTS-v2 wrapper (GPU)
@@ -87,9 +87,10 @@ Project/
 │   ├── test_crypto_core.py  # ≥5 unit tests
 │   └── test_integration.py  # full send→receive over loopback
 ├── docker/
+│   ├── Dockerfile.peer      # Streamlit app (runs on Win/Mac/Linux)
 │   ├── Dockerfile.mitm      # CUDA + torch + XTTS + proxy
 │   └── compose.yaml
-├── requirements-peer.txt    # pycryptodome, sounddevice, soundfile, numpy
+├── requirements-peer.txt    # streamlit, pycryptodome
 ├── requirements-mitm.txt    # pycryptodome, coqui-tts, torch, scapy
 └── PROJECT_PLAN.md          # this file
 ```
@@ -101,15 +102,22 @@ same crypto to re-encrypt its fake message.
 
 ## 5. What each device implements
 
-### 5.1 Sender / Receiver — `peer.py` (Windows/Mac)
-- **GUI (Tkinter):** Record button, Stop, Send (enter receiver IP), plus a Receive panel
-  showing incoming messages and a Play button.
-- **Record:** `sounddevice` captures ≥60 s of mic audio → `soundfile` writes WAV.
-- **Encrypt:** `crypto_core.encrypt(wav_bytes)` → AES-GCM, returns key+nonce+ciphertext+tag.
-- **Send:** build header with `protocol.pack()`, open TCP to `receiver_ip:12347`, `sendall`.
-- **Receive (background thread):** listen on `0.0.0.0:12347`, read header, decrypt, play
-  with `sounddevice`.
-- Both devices run the **same** program → full-duplex / two directions.
+### 5.1 Sender / Receiver — `peer_app.py` (Streamlit, any OS)
+Streamlit is a **web UI**: the app runs a small local server and you use it from the
+browser. Audio is captured and played **in the browser**, not through the host OS — which
+is exactly why this can be containerized even on Windows/Mac (see §6).
+- **Record:** `st.audio_input()` records from the mic (browser `getUserMedia`) → WAV bytes.
+- **Encrypt:** `crypto_core.encrypt(wav_bytes)` → AES-GCM (key + nonce + ciphertext + tag).
+- **Send:** `protocol.pack()` builds the header; a plain Python TCP client socket sends it
+  to `receiver_ip:12347`. The transport stays **raw TCP** so the MITM attack is unchanged.
+- **Receive:** a background listener thread — created once via `@st.cache_resource` so it
+  survives Streamlit's reruns — binds `0.0.0.0:12347`, decrypts incoming messages, and
+  stores them in a shared list.
+- **Play:** the UI lists received messages and plays each with `st.audio()`.
+- Both devices run the **same** app → full-duplex / two directions.
+> Open the app at **`http://localhost:8501`** — browsers grant mic access on `localhost`
+> even over plain http. The background-listener-via-`@st.cache_resource` pattern is the
+> one tricky part of using Streamlit here; everything else is standard.
 
 ### 5.2 MITM — Ubuntu (built-in WiFi, no adapter needed)
 
@@ -130,26 +138,35 @@ same crypto to re-encrypt its fake message.
 
 ---
 
-## 6. Containerization strategy (honest version)
+## 6. Containerization strategy
 
-**Important:** Docker Desktop on **Windows/Mac cannot pass through the microphone or
-speakers** (it runs inside a VM). So you **cannot** containerize the Sender/Receiver GUI
-on those machines. Containers are used **only on the Ubuntu MITM box**, where GPU and raw
-networking are needed and no audio device is required.
+Because the Streamlit app does audio **in the browser** (not through host mic/speaker
+devices), the earlier Docker-audio limitation disappears: **all three devices can run in
+Docker**. Each container just serves a port you reach from the host.
 
-### 6.1 Sender / Receiver (Windows/Mac) — ship as an executable
-Package `peer.py` into a single double-click file with **PyInstaller** (no Python install
-needed on the participant's laptop):
-
-```bash
-pip install pyinstaller -r requirements-peer.txt
-pyinstaller --onefile --windowed --name SecureVoice peer.py
-# → dist/SecureVoice.exe   (Windows)
-# → dist/SecureVoice.app   (Mac — build this ON a Mac)
+### 6.1 Sender / Receiver — `docker/Dockerfile.peer` (Windows/Mac/Linux)
+```dockerfile
+FROM python:3.11-slim
+WORKDIR /app
+COPY requirements-peer.txt .
+RUN pip install --no-cache-dir -r requirements-peer.txt
+COPY crypto_core.py protocol.py peer_app.py ./
+EXPOSE 8501 12347
+CMD ["streamlit", "run", "peer_app.py", \
+     "--server.port=8501", "--server.address=0.0.0.0"]
 ```
-> Build the Windows `.exe` on Windows and the Mac `.app` on a Mac — PyInstaller does not
-> cross-compile. Fallback for anyone with Python: `pip install -r requirements-peer.txt`
-> then `python peer.py`.
+Run on each laptop (Docker Desktop on Win/Mac, Docker Engine on Linux):
+```bash
+docker build -t peer -f docker/Dockerfile.peer .
+docker run --rm -p 8501:8501 -p 12347:12347 peer
+# then open http://localhost:8501 in the browser
+```
+- `8501` = the Streamlit UI (open in the browser; mic works because it's `localhost`).
+- `12347` = the raw TCP port the other peer connects to; publishing it makes this laptop
+  reachable from the hotspot LAN.
+- No GPU and no audio-device passthrough needed — the browser handles mic/speakers.
+> Fallback without Docker: `pip install -r requirements-peer.txt` then
+> `streamlit run peer_app.py`.
 
 ### 6.2 MITM (Ubuntu) — Docker for the GPU + proxy
 
@@ -196,8 +213,8 @@ docker compose -f docker/compose.yaml up --build
 
 | Device | Install |
 |--------|---------|
-| Sender (Win/Mac) | Copy `SecureVoice.exe`/`.app` and double-click. (Or venv + `python peer.py`.) |
-| Receiver (Win/Mac) | Same executable. |
+| Sender (Win/Mac) | `docker run -p 8501:8501 -p 12347:12347 peer` → open http://localhost:8501. (Or `pip install -r requirements-peer.txt && streamlit run peer_app.py`.) |
+| Receiver (Win/Mac) | Same image / command. |
 | MITM (Ubuntu) | `sudo apt install bettercap aircrack-ng dsniff iptables net-tools` on host; `docker compose up` for the proxy+XTTS. |
 
 ---
@@ -280,10 +297,10 @@ the receiver would detect the MITM's message as unsigned/invalid.
 | Rubric item | Covered by |
 |-------------|-----------|
 | Cryptography model | AES-GCM in `crypto_core.py` |
-| GUI | `peer.py` (Tkinter) |
+| GUI | `peer_app.py` (Tkinter) |
 | Unit tests (≥5 cases) | `tests/test_crypto_core.py` |
 | Integration test | `tests/test_integration.py` (send→receive loopback) |
-| User acceptance test, 3 laptops, ≥1 min voice, two directions | full-duplex `peer.py` on the hotspot |
+| User acceptance test, 3 laptops, ≥1 min voice, two directions | full-duplex `peer_app.py` on the hotspot |
 | Passive hacking | Phase 3 (sniff + decrypt + save) |
 | Active hacking | Phase 4 (voice clone + re-encrypt + forward) |
 | IEEE paper + slides | written from this plan + demo results |
@@ -294,7 +311,7 @@ the receiver would detect the MITM's message as unsigned/invalid.
 
 1. `crypto_core.py` + `tests/test_crypto_core.py`  ← **start here** (foundation, no hardware)
 2. `protocol.py`
-3. `peer.py` (GUI, record/send/receive/play) + `tests/test_integration.py`
+3. `peer_app.py` (GUI, record/send/receive/play) + `tests/test_integration.py`
 4. `mitm/voice_clone.py` (XTTS wrapper)
 5. `mitm/mitm_proxy.py` + `mitm/attack_setup.sh`
 6. `docker/` files + PyInstaller packaging

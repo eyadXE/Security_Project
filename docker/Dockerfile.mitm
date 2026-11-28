@@ -1,0 +1,40 @@
+# Dockerfile.mitm
+# ===============
+# The MITM proxy + XTTS-v2 voice synthesis. Runs on the Ubuntu lab machine with
+# the GPU. The base image already ships a CUDA build of PyTorch, so XTTS can use
+# the GTX 1050 Ti.
+#
+# NOTE: the ARP-spoofing and iptables parts (attack_setup.sh) run on the HOST,
+# not in this container. This image only runs the proxy (and the voice cloning).
+#
+# Build (from the PROJECT ROOT):
+#   docker build -t mitm -f docker/Dockerfile.mitm .
+# Run (passive example):
+#   docker run --rm --network host --cap-add NET_ADMIN --cap-add NET_RAW \
+#       --gpus all -v "$(pwd)/captures:/app/captures" \
+#       mitm --target-host <receiver-ip> --listen-port 8888 \
+#            --target-port 12347 --mode passive
+# Active example: add  --mode active --fake-text "the sentence to synthesise"
+
+FROM pytorch/pytorch:2.3.1-cuda11.8-cudnn8-runtime
+
+# ffmpeg + libsndfile are needed for reading/writing audio.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python deps (torch is already in the base image; this adds XTTS + crypto).
+COPY requirements-mitm.txt .
+RUN pip install --no-cache-dir -r requirements-mitm.txt
+
+# Copy the modules the proxy needs, plus the mitm/ package.
+COPY crypto_core.py protocol.py netcore.py ./
+COPY mitm/ ./mitm/
+
+# Where intercepted/substituted audio is written (mount a host folder here).
+RUN mkdir -p /app/captures
+
+# Running the image runs the proxy; pass its arguments after the image name.
+ENTRYPOINT ["python", "mitm/mitm_proxy.py"]

@@ -1,0 +1,5 @@
+# Python dependencies for the Sender/Receiver peer app (Windows/Mac/Linux).
+# Deliberately tiny -- the browser handles the microphone/speakers, so we need
+# no audio libraries here.
+streamlit
+pycryptodome

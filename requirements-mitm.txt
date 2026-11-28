@@ -1,0 +1,11 @@
+# Python dependencies for the MITM machine (Ubuntu + GTX 1050 Ti).
+#
+# IMPORTANT about torch: for GPU acceleration, install the CUDA build of torch
+# FIRST, before this file, e.g. for CUDA 11.8:
+#     pip install torch --index-url https://download.pytorch.org/whl/cu118
+# (The Docker image pytorch/pytorch already ships CUDA torch, so inside Docker
+#  you can skip that step.) Installing coqui-tts below will otherwise pull the
+# default CPU torch from PyPI, which works but is slower.
+
+pycryptodome      # AES-256-GCM (shared with the peers)
+coqui-tts         # the maintained XTTS-v2 fork (provides the `TTS` package)

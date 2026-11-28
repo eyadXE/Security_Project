@@ -1,0 +1,28 @@
+# Dockerfile.peer
+# ===============
+# The Sender/Receiver peer app (Streamlit). Runs on any OS with Docker.
+# Because the browser (not the OS) handles the mic and speakers, this works on
+# Windows/Mac too -- you just open http://localhost:8501 after starting it.
+#
+# Build (from the PROJECT ROOT, not the docker/ folder):
+#   docker build -t peer -f docker/Dockerfile.peer .
+# Run:
+#   docker run --rm -p 8501:8501 -p 12347:12347 peer
+#   then open http://localhost:8501
+
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install dependencies first (this layer is cached unless requirements change).
+COPY requirements-peer.txt .
+RUN pip install --no-cache-dir -r requirements-peer.txt
+
+# Copy only the files the peer needs (crypto + protocol + networking + UI).
+COPY crypto_core.py protocol.py netcore.py peer_app.py ./
+
+# 8501 = the Streamlit web UI;  12347 = the TCP port other peers connect to.
+EXPOSE 8501 12347
+
+CMD ["streamlit", "run", "peer_app.py", \
+     "--server.port=8501", "--server.address=0.0.0.0"]
