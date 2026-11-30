@@ -1,0 +1,10 @@
+# OPTIONAL — only for Phase ③ real voice cloning (XTTS-v2).
+# Install with:  python3 -m pip install --user --break-system-packages -r requirements-clone.txt
+#
+# torch is large and you may already have a CUDA build system-wide; if so, keep
+# the line below commented and the others will reuse it.
+# torch
+coqui-tts
+torchaudio          # audio IO backend TTS needs
+torchcodec          # required by PyTorch >= 2.9 for audio decoding
+six                 # small dep some TTS phonemizers import

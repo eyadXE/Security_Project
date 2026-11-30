@@ -52,6 +52,9 @@ class Intercept:
     forwarded_audio: bytes   # equals real_audio in passive mode
     sender_ip: str
     timestamp: float
+    nonce: bytes = b""       # raw header nonce (for the before/after view)
+    ciphertext: bytes = b""  # the encrypted bytes exactly as seen on the wire
+    tag: bytes = b""         # GCM auth tag
 
 
 class MitmProxy:
@@ -160,7 +163,8 @@ class MitmProxy:
 
         with self._lock:
             self._intercepts.append(
-                Intercept(key, real_audio, forwarded_audio, addr[0], time.time())
+                Intercept(key, real_audio, forwarded_audio, addr[0], time.time(),
+                          nonce=nonce, ciphertext=ciphertext, tag=tag)
             )
 
     def _save(self, audio: bytes, prefix: str) -> str:

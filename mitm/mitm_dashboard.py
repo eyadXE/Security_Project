@@ -41,6 +41,11 @@ import crypto_core          # noqa: E402
 import netcore              # noqa: E402
 from mitm_proxy import MitmProxy    # noqa: E402
 
+from Crypto.Cipher import AES, DES          # noqa: E402  (brute-force demo tab)
+from Crypto.Hash import SHA256              # noqa: E402
+from Crypto.Protocol.KDF import PBKDF2      # noqa: E402
+from Crypto.Random import get_random_bytes  # noqa: E402
+
 # ---- fixed internals (not shown in the UI) -------------------------------
 APP_PORT = netcore.DEFAULT_PORT      # 12347 — where the real receiver listens
 PROXY_PORT = 8888                    # where intercepted traffic lands
@@ -273,8 +278,9 @@ st.markdown(
     f"{done(s2)} ② Decrypt  &nbsp; {done(s3)} ③ Clone  &nbsp; {done(s4)} ④ Resend"
     f"  &nbsp;&nbsp;|&nbsp;&nbsp; **intercepted messages: {len(intercepts)}**")
 
-tab0, tab1, tab2, tab3, tab4 = st.tabs(
-    ["⓪ Network access", "① Get in the middle", "② Decrypt", "③ Clone voice", "④ Forge & resend"])
+tab0, tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    ["⓪ Network access", "① Get in the middle", "② Decrypt", "③ Clone voice",
+     "④ Forge & resend", "⑤ Brute force"])
 
 # ---------------------------------------------------------------------------
 # PHASE 0 — ACCESS (scan + brute force)
@@ -436,11 +442,41 @@ with tab2:
             st.markdown(f"**Message #{n}** — from `{ic.sender_ip}` at "
                         f"{time.strftime('%H:%M:%S', time.localtime(ic.timestamp))}")
             term_block("stolen AES-256 key", ic.key.hex())
-            st.caption(f"Decrypted {len(ic.real_audio):,} bytes — the real voice message:")
-            try:
-                st.audio(ic.real_audio, format="audio/wav")
-            except Exception:
-                pass
+
+            # Older captures (made before the proxy was restarted) may not carry
+            # the raw ciphertext; fall back gracefully instead of crashing.
+            ciphertext = getattr(ic, "ciphertext", b"")
+
+            before, after = st.columns(2)
+            with before:
+                st.markdown("**🔒 BEFORE — on the wire (encrypted)**")
+                if not ciphertext:
+                    st.caption("Ciphertext not recorded for this capture — restart "
+                               "the console and capture again to see the raw bytes.")
+                else:
+                    st.caption(f"{len(ciphertext):,} bytes of AES-GCM ciphertext — "
+                               "unreadable, cannot be played:")
+                    preview = ciphertext[:96].hex()
+                    term_block("ciphertext (first 96 bytes)",
+                               " ".join(preview[i:i+2] for i in range(0, len(preview), 2))
+                               + ("  …" if len(ciphertext) > 96 else ""))
+                    # offer the raw encrypted bytes so you can show it's not audio
+                    st.download_button("⬇ encrypted bytes (.bin)", ciphertext,
+                                       file_name=f"message_{n}_encrypted.bin",
+                                       mime="application/octet-stream", key=f"enc{n}")
+                    st.audio(ciphertext, format="audio/wav")
+                    st.caption("↑ a browser cannot decode the ciphertext as sound "
+                               "(silent/error).")
+            with after:
+                st.markdown("**🔓 AFTER — decrypted with the stolen key**")
+                st.caption(f"{len(ic.real_audio):,} bytes of real audio — now playable:")
+                try:
+                    st.audio(ic.real_audio, format="audio/wav")
+                except Exception:
+                    pass
+                st.download_button("⬇ decrypted audio (.wav)", ic.real_audio,
+                                   file_name=f"message_{n}_decrypted.wav",
+                                   mime="audio/wav", key=f"dec{n}")
 
 # ---------------------------------------------------------------------------
 # PHASE 3 — CLONE
@@ -516,3 +552,115 @@ with tab4:
                     "about *who* sent it. **Fix:** per-sender RSA/ECDSA identity keys — the "
                     "sender signs, the receiver verifies. A stolen AES key can't forge a "
                     "signature, so this active attack would be detected.")
+
+# ---------------------------------------------------------------------------
+# PHASE 5 — BRUTE FORCE (break the encryption)
+# ---------------------------------------------------------------------------
+with tab5:
+    st.subheader("Phase 5 — break the encryption by brute force")
+    st.markdown(
+        "Watch what brute force can and cannot break. A **weak cipher** (DES's "
+        "56-bit key) and a **weak password** fall in seconds; **AES-256 with a "
+        "random key** is untouchable. That is exactly why our attack *steals* the "
+        "key instead of guessing it.")
+
+    def _human_time(seconds):
+        for name, size in (("years", 31_557_600), ("days", 86_400), ("hours", 3600),
+                           ("minutes", 60), ("seconds", 1)):
+            if seconds >= size:
+                return f"{seconds / size:,.1f} {name}"
+        return f"{seconds:.2g} seconds"
+
+    if st.button("🚀 Run the brute-force demonstration", type="primary", key="bf_run"):
+        # --- ① DES: a weak 56-bit cipher --------------------------------------
+        st.markdown("### ① DES — a weak 56-bit cipher (we recover the key)")
+        known = b"ATTACK!!"
+        secret = get_random_bytes(8)
+        ct = DES.new(secret, DES.MODE_ECB).encrypt(known)
+        unknown_bits = 16
+        fixed = int.from_bytes(secret, "big") & ~((1 << unknown_bits) - 1)
+        space = 1 << unknown_bits
+        ph = st.empty()
+        t0 = time.time(); found = None; i = 0
+        for i in range(space):
+            cand = (fixed | i).to_bytes(8, "big")
+            if DES.new(cand, DES.MODE_ECB).encrypt(known) == ct:
+                found = cand; break
+            if i % 3000 == 0:
+                el = time.time() - t0; kps = (i + 1) / el / 1000 if el else 0
+                with ph.container():
+                    term_block("brute-forcing DES key (known-plaintext attack)",
+                               f"      [{fmt(el)}] {i:,}/{space:,} keys tested "
+                               f"({kps:6.1f} k/s)\n\n      trying key: {cand.hex()}",
+                               running=True)
+                time.sleep(0.03)
+        el = time.time() - t0; rate = (i + 1) / el if el else (i + 1)
+        ok = found is not None and DES.new(found, DES.MODE_ECB).decrypt(ct) == known
+        with ph.container():
+            term_block("brute-forcing DES key (known-plaintext attack)",
+                       f"      KEY FOUND after {i + 1:,} tries in {el:.2f}s\n"
+                       f"      key = {found.hex()}   decrypts the message: {ok}\n\n"
+                       f"      full 2^56 search at this rate ≈ {_human_time(2 ** 56 / rate)}\n"
+                       f"      (EFF 'Deep Crack' did the full key in 56 h in 1998 — "
+                       f"DES was retired for this reason)", running=False)
+        st.success(f"DES key recovered in {el:.2f}s — a 56-bit cipher is brute-forceable.")
+
+        # --- ② AES-256 with a WEAK PASSWORD: dictionary attack ----------------
+        st.markdown("### ② AES-256 with a WEAK PASSWORD — dictionary attack")
+        st.caption("AES-256 is used correctly here; only the password is weak. "
+                   "The attacker tries a word list — the cipher is never broken.")
+        words = load_wordlist()
+        salt = get_random_bytes(16)
+        k = PBKDF2(TARGET_PASSWORD, salt, dkLen=32, count=50_000, hmac_hash_module=SHA256)
+        enc = AES.new(k, AES.MODE_GCM)
+        secret_msg = b"Transfer $10,000 to account 55512345"
+        blob, tag = enc.encrypt_and_digest(secret_msg); nonce = enc.nonce
+        ph2 = st.empty(); recent = []; cracked = None; t0 = time.time()
+        for n, guess in enumerate(words, 1):
+            kk = PBKDF2(guess, salt, dkLen=32, count=50_000, hmac_hash_module=SHA256)
+            try:
+                pt = AES.new(kk, AES.MODE_GCM, nonce=nonce).decrypt_and_verify(blob, tag)
+                hit = True
+            except ValueError:
+                pt = None; hit = False
+            recent.append(f"  {'✓' if hit else '✗'}  {guess}"); recent = recent[-9:]
+            with ph2.container():
+                lines = [f"      [{fmt(time.time() - t0)}] {n}/{len(words)} passwords tried",
+                         "", f"      current guess: {guess}", "", "      recent:", *recent]
+                if hit:
+                    lines += ["", f"      PASSWORD FOUND → {guess}"]
+                term_block("dictionary attack on the AES password",
+                           "\n".join(lines), running=not hit)
+            time.sleep(0.12)
+            if hit:
+                cracked = (guess, pt); break
+        if cracked:
+            g, pt = cracked
+            st.success(f"🔑 Password cracked: **{g}** — AES wasn't broken, the weak "
+                       f"password was.")
+            term_block("decrypted secret",
+                       f"password  = {g}\nplaintext = {pt.decode(errors='replace')}")
+        else:
+            st.warning("Password not in the list — a strong password resists this attack.")
+
+        # --- ③ AES-256 with a RANDOM key: impossible --------------------------
+        st.markdown("### ③ AES-256 with a RANDOM key — brute force is impossible")
+        get_random_bytes(32)
+        t0 = time.time(); tries = 50_000
+        for _ in range(tries):
+            AES.new(get_random_bytes(32), AES.MODE_ECB).encrypt(b"A" * 16)
+        rate = tries / (time.time() - t0)
+        rows = [f"      this machine: ~{rate:,.0f} AES keys/sec (one core)", ""]
+        for bits in (56, 128, 256):
+            rows.append(f"      2^{bits:<3} keys  ->  ~{_human_time(2 ** bits / rate)}")
+        term_block("AES-256 brute-force time estimate", "\n".join(rows))
+        st.info("2^256 is ~10^77 — far older than the universe. AES-256 cannot be "
+                "brute-forced, so attackers steal the key (our project) or crack a weak "
+                "password (above) — never the cipher itself.")
+
+    with st.expander("📚 Sources / papers for the report"):
+        st.markdown(
+            "- **DES brute force:** EFF *Deep Crack* (1998); *Cracking DES*, O'Reilly 1998.\n"
+            "- **AES weak-password recovery:** Hranický et al., *Experimental Evaluation "
+            "of Password Recovery in Encrypted Documents*, SciTePress 2016.\n"
+            "- **Weak key derivation:** OpenSSL `EVP_BytesToKey` weakness, Exploit-DB 41019.")

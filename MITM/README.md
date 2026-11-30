@@ -23,7 +23,9 @@ Opens the console at **http://localhost:8501**.
   `mitm_dashboard.py`.
 - **① Get in the middle** — **🔎 Scan the network**, pick the sender & receiver, then run
   the three shown commands (ip_forward + iptables + bettercap) in a terminal, as root.
-- **② Decrypt** — shows the stolen AES key and plays the captured real audio.
+- **② Decrypt** — shows the stolen AES key and a **before/after** view: the raw
+  AES-GCM **ciphertext** (unreadable, not playable) next to the **decrypted audio**
+  (playable). Both are downloadable (`.bin` and `.wav`) for your report.
 - **③ Clone voice** — optional XTTS clone (plays a placeholder tone unless XTTS is
   installed; see below).
 - **④ Forge & resend** — send a replacement (clone / your recording / a WAV) to the real
@@ -37,5 +39,14 @@ Ubuntu laptop's own hotspot.
 ## Optional: real voice cloning (Phase ③)
 The console works without it (placeholder tone). For the real cloned voice on the GPU:
 ```bash
-pip install coqui-tts torch        # large download (~GBs); first run fetches the model
+./run.sh --clone        # installs XTTS-v2 deps, then launches
+# or manually:
+python3 -m pip install --user --break-system-packages -r requirements-clone.txt
 ```
+Notes:
+- Run the console with **system `python3`** (which has PyTorch installed), not a
+  venv without torch — otherwise Phase ③ falls back to the placeholder tone.
+- First synthesis downloads the ~1.8 GB model (one time).
+- The module auto-selects the device: if your GPU is too old for the installed
+  PyTorch build (e.g. a GTX 1050 Ti / sm_61), it runs on **CPU** automatically
+  (~30 s per clip). Audio is decoded via `soundfile`, so no FFmpeg is required.

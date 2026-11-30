@@ -38,8 +38,16 @@ _MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
 _model = None
 
 
-def _get_model():
-    """Load XTTS-v2 once (on GPU if available, else CPU) and cache it."""
+def _get_model(force_cpu: bool = False):
+    """Load XTTS-v2 once (on GPU if available, else CPU) and cache it.
+
+    Handles the two things that break XTTS on modern PyTorch:
+      1. torch >= 2.6 defaults torch.load(weights_only=True), which refuses to
+         unpickle the XTTS checkpoint. We allow-list the XTTS classes and, as a
+         belt-and-braces fallback, force weights_only=False (safe: this is the
+         official Coqui model, not untrusted data).
+      2. a 4 GB GPU can run out of memory on XTTS -- callers can retry on CPU.
+    """
     global _model
     if _model is not None:
         return _model
@@ -49,13 +57,91 @@ def _get_model():
     os.environ.setdefault("COQUI_TOS_AGREED", "1")
 
     import torch                   # lazy: only needed on the synthesis machine
+
+    # --- fix (1): make torch.load accept the trusted XTTS checkpoint ----------
+    try:
+        from TTS.tts.configs.xtts_config import XttsConfig
+        from TTS.tts.models.xtts import XttsAudioConfig, XttsArgs
+        from TTS.config.shared_configs import BaseDatasetConfig
+        torch.serialization.add_safe_globals(
+            [XttsConfig, XttsAudioConfig, XttsArgs, BaseDatasetConfig]
+        )
+    except Exception:
+        pass  # older/newer layouts: the monkeypatch below still covers us
+    if not getattr(torch.load, "_xtts_patched", False):
+        _orig_load = torch.load
+
+        def _load(*a, **k):
+            k.setdefault("weights_only", False)   # trusted official model
+            return _orig_load(*a, **k)
+
+        _load._xtts_patched = True
+        torch.load = _load
+
+    # --- fix (3): decode the reference WAV with soundfile, not torchcodec -----
+    # Newer torchaudio routes audio IO through torchcodec, which needs a specific
+    # FFmpeg build that may be absent. We already have libsndfile (soundfile), so
+    # replace torchaudio.load with a soundfile-backed loader that always works.
+    _patch_audio_io(torch)
+
     from TTS.api import TTS        # pip package: coqui-tts  (the maintained fork)
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = _pick_device(torch, force_cpu)
     print(f"[voice_clone] loading XTTS-v2 on {device} (first run downloads ~1.8 GB)…")
     _model = TTS(_MODEL_NAME).to(device)
     print("[voice_clone] model ready")
     return _model
+
+
+def _pick_device(torch, force_cpu):
+    """Choose cuda only if the installed torch actually has kernels for this GPU.
+
+    An old card (e.g. GTX 1050 Ti, sm_61) with a torch built only for newer
+    architectures will "load" but crash on compute, so we fall back to CPU.
+    """
+    if force_cpu or not torch.cuda.is_available():
+        return "cpu"
+    try:
+        major, minor = torch.cuda.get_device_capability()
+        gpu_sm = major * 10 + minor
+        archs = [a for a in torch.cuda.get_arch_list() if a.startswith("sm_")]
+        supported = [int(a.split("_")[1]) for a in archs]
+        if supported and gpu_sm < min(supported):
+            print(f"[voice_clone] GPU sm_{gpu_sm} is older than this torch build "
+                  f"supports {sorted(supported)}; using CPU instead.")
+            return "cpu"
+    except Exception:
+        pass
+    return "cuda"
+
+
+def _patch_audio_io(torch):
+    """Make torchaudio.load/save use soundfile, bypassing torchcodec/FFmpeg."""
+    try:
+        import torchaudio
+    except Exception:
+        return
+    if getattr(torchaudio, "_sf_patched", False):
+        return
+    try:
+        import soundfile as sf
+    except Exception:
+        return  # nothing we can do; leave torchaudio as-is
+
+    def _load(filepath, *a, **k):
+        data, sr = sf.read(str(filepath), dtype="float32", always_2d=True)
+        return torch.from_numpy(data.T.copy()), sr   # (channels, frames), rate
+
+    def _save(filepath, tensor, sample_rate, *a, **k):
+        import numpy as np
+        arr = tensor.detach().cpu().numpy()
+        if arr.ndim == 2:            # (channels, frames) -> (frames, channels)
+            arr = arr.T
+        sf.write(str(filepath), arr, int(sample_rate))
+
+    torchaudio.load = _load
+    torchaudio.save = _save
+    torchaudio._sf_patched = True
 
 
 def synthesize(reference_wav: bytes, text: str, language: str = "en") -> bytes:
@@ -74,26 +160,38 @@ def synthesize(reference_wav: bytes, text: str, language: str = "en") -> bytes:
     if not text:
         raise ValueError("text must not be empty")
 
-    model = _get_model()
+    def _run(model):
+        # XTTS's high-level API works with file paths, so we bridge bytes<->files
+        # through a short-lived temporary directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            ref_path = os.path.join(tmp, "reference.wav")
+            out_path = os.path.join(tmp, "output.wav")
+            with open(ref_path, "wb") as f:
+                f.write(reference_wav)
+            model.tts_to_file(
+                text=text,
+                speaker_wav=ref_path,   # the voice to clone
+                language=language,
+                file_path=out_path,
+            )
+            with open(out_path, "rb") as f:
+                return f.read()
 
-    # XTTS's high-level API works with file paths, so we bridge bytes<->files
-    # through a short-lived temporary directory.
-    with tempfile.TemporaryDirectory() as tmp:
-        ref_path = os.path.join(tmp, "reference.wav")
-        out_path = os.path.join(tmp, "output.wav")
-
-        with open(ref_path, "wb") as f:
-            f.write(reference_wav)
-
-        model.tts_to_file(
-            text=text,
-            speaker_wav=ref_path,   # the voice to clone
-            language=language,
-            file_path=out_path,
-        )
-
-        with open(out_path, "rb") as f:
-            return f.read()
+    try:
+        return _run(_get_model())
+    except Exception as exc:
+        # A 4 GB GPU often OOMs on XTTS; retry once on CPU (slower but reliable).
+        if "out of memory" in str(exc).lower() or "cuda" in str(exc).lower():
+            global _model
+            print(f"[voice_clone] GPU failed ({exc}); retrying on CPU…")
+            _model = None
+            try:
+                import torch
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+            return _run(_get_model(force_cpu=True))
+        raise
 
 
 # ---------------------------------------------------------------------------
