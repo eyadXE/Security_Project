@@ -98,12 +98,24 @@ with tab_send:
              "article's example of encryption that is easy to break by brute force.")
     cipher_id = crypto_core.CIPHER_DES if cipher_label.startswith("DES") else crypto_core.CIPHER_AES
 
-    audio = st.audio_input("Record your voice message (aim for ~1 minute)")
+    source = st.radio("Message source", ["🎤 Record", "📁 Upload a WAV file"],
+                      horizontal=True)
+    audio_bytes = None
+    if source == "🎤 Record":
+        st.caption("🎙️ Recording needs the microphone, which browsers only allow on "
+                   "**http://localhost:8501** (or HTTPS). If you opened this page via the "
+                   "LAN IP and recording errors out, use **Upload a WAV** instead.")
+        audio = st.audio_input("Record your voice message (aim for ~1 minute)")
+        if audio is not None:
+            audio_bytes = audio.getvalue()
+    else:
+        up = st.file_uploader("Upload a WAV file to send", type=["wav"])
+        if up is not None:
+            audio_bytes = up.getvalue()
 
-    if audio is not None:
-        audio_bytes = audio.getvalue()
+    if audio_bytes:
         st.audio(audio_bytes, format="audio/wav")  # let the user preview it
-        st.caption(f"Recorded {len(audio_bytes):,} bytes")
+        st.caption(f"{len(audio_bytes):,} bytes ready to send")
 
         if st.button("🔐 Encrypt & Send", type="primary"):
             try:
