@@ -64,7 +64,7 @@ TARGET_PASSWORD = "eyadmg8910"       # the password we planted in the list
 def get_proxy() -> MitmProxy:
     px = MitmProxy(listen_host="0.0.0.0", listen_port=PROXY_PORT,
                    target_host=RECEIVER_IP, target_port=APP_PORT,
-                   mode="hold", loot_dir=LOOT_DIR)
+                   mode="passive", loot_dir=LOOT_DIR)
     px.start()
     return px
 
@@ -274,8 +274,8 @@ try:
     proxy = get_proxy()
     proxy.target_host = st.session_state.get("recv_ip", RECEIVER_IP)
     proxy.target_port = APP_PORT
-    # channel policy chosen in Phase 1 (default: cut the channel)
-    proxy.mode = st.session_state.get("channel_mode", "hold")
+    # channel policy chosen in Phase 1 (default: passive = do NOT interfere)
+    proxy.mode = st.session_state.get("channel_mode", "passive")
     intercepts = proxy.get_intercepts()
 except Exception:
     proxy, intercepts = None, []
@@ -439,12 +439,16 @@ with tab1:
             f"(the receiver's *real* IP — NOT this attacker) and **port = {APP_PORT}**, "
             f"then record & send.")
 
-    st.markdown("### D. What happens to the sender's message?")
+    st.markdown("### D. What should the MITM do to the sender's message?")
+    st.caption("This only affects traffic **once ARP spoofing + the redirect above are "
+               "running**. Before that, the sender and receiver talk directly and the "
+               "MITM does nothing. Start on *Eavesdrop* and switch to *Cut* only when "
+               "you want to run the active attack.")
     policy = st.radio(
         "Channel policy",
-        ["Cut the channel — the receiver gets NOTHING until you forge (active attack)",
-         "Eavesdrop only — the receiver still gets the original (passive attack)"],
-        key="channel_policy_radio",
+        ["Eavesdrop only — the receiver still gets the original (passive, default)",
+         "Cut the channel — the receiver gets NOTHING until you forge (active attack)"],
+        index=0, key="channel_policy_radio",
         help="Cut = you are in control: the real message is swallowed; the receiver "
              "only ever hears the message YOU forge and send in Phase 4.")
     st.session_state["channel_mode"] = "hold" if policy.startswith("Cut") else "passive"
@@ -457,12 +461,13 @@ with tab1:
                 f"**② Decrypt** tab (and the *intercepted messages* counter rises).")
     if proxy:
         if st.session_state.get("channel_mode") == "hold":
-            st.success(f"🟢 Proxy live on port {PROXY_PORT}, mode **CUT**: the sender's "
-                       f"message is swallowed; the receiver `{rip}` gets only what you "
-                       f"forge in **④ Forge & resend**.")
+            st.warning(f"⚔️ Proxy mode **CUT** (active attack engaged): once your ARP "
+                       f"spoof is running, the sender's message is swallowed and the "
+                       f"receiver `{rip}` gets only what you forge in **④ Forge & resend**.")
         else:
-            st.success(f"🟢 Proxy live on port {PROXY_PORT}, mode **eavesdrop**: the "
-                       f"receiver `{rip}` still gets the original while you read it.")
+            st.success(f"🟢 Proxy mode **eavesdrop** (passive): the MITM does not interfere "
+                       f"— the receiver `{rip}` still gets the original. Nothing is cut "
+                       f"until you choose *Cut the channel* above.")
 
 # ---------------------------------------------------------------------------
 # PHASE 2 — DECRYPT
