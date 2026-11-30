@@ -157,11 +157,11 @@ def decode_stream(data):
         return None
     msg = data[idx:]
     try:
-        key, nonce, ciphertext, tag = protocol.unpack(msg)
+        key, nonce, ciphertext, tag, cipher = protocol.unpack(msg)
     except ValueError as e:
         print(f"  [!] found VOIC header but could not unpack: {e}")
         return None
-    plaintext = crypto_core.decrypt(key, nonce, ciphertext, tag)
+    plaintext = crypto_core.decrypt(key, nonce, ciphertext, tag, cipher)
     return key, plaintext
 
 

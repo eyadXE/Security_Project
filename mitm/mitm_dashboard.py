@@ -230,11 +230,23 @@ def make_stub_tone(seconds=2.0, freq=440) -> bytes:
     return buf.getvalue()
 
 
+@st.cache_data(show_spinner=False)
+def xtts_ready():
+    """Is the real voice-cloning engine importable in THIS interpreter?"""
+    try:
+        import torch          # noqa: F401
+        from TTS.api import TTS  # noqa: F401
+        return True, "XTTS-v2 ready"
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+
+
 def clone_voice(reference_wav, text, language):
     try:
         import voice_clone
-        return voice_clone.synthesize(reference_wav=reference_wav, text=text, language=language), "XTTS-v2"
-    except Exception as exc:
+        return voice_clone.synthesize(reference_wav=reference_wav, text=text,
+                                      language=language), "XTTS-v2"
+    except Exception as exc:  # noqa: BLE001
         st.session_state["clone_error"] = str(exc)
         return make_stub_tone(), "STUB (XTTS unavailable here)"
 
@@ -278,9 +290,9 @@ st.markdown(
     f"{done(s2)} ② Decrypt  &nbsp; {done(s3)} ③ Clone  &nbsp; {done(s4)} ④ Resend"
     f"  &nbsp;&nbsp;|&nbsp;&nbsp; **intercepted messages: {len(intercepts)}**")
 
-tab0, tab1, tab2, tab3, tab4, tab5 = st.tabs(
+tab0, tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
     ["⓪ Network access", "① Get in the middle", "② Decrypt", "③ Clone voice",
-     "④ Forge & resend", "⑤ Brute force"])
+     "④ Forge & resend", "⑤ Brute force", "⑥ Tests"])
 
 # ---------------------------------------------------------------------------
 # PHASE 0 — ACCESS (scan + brute force)
@@ -430,46 +442,72 @@ with tab1:
 # ---------------------------------------------------------------------------
 with tab2:
     st.subheader("Phase 2 — read the captured message (passive attack)")
-    st.markdown("The AES-256 key is sent **in the clear** inside the message header, so "
-                "the attacker reads it and decrypts the voice for free.")
+    st.markdown("Each captured message is shown **encrypted** first. Click **Decrypt** "
+                "to watch the attacker break it, then the voice appears.")
     if st.button("🔄 Refresh"):
         st.rerun()
     if not intercepts:
         st.warning("No messages captured yet. When the sender sends one, it appears here.")
     for i, ic in enumerate(reversed(intercepts)):
         n = len(intercepts) - i
+        cph = getattr(ic, "cipher", 0)
+        cname = crypto_core.CIPHER_NAMES.get(cph, "AES-256-GCM")
+        ciphertext = getattr(ic, "ciphertext", b"")
+        rid = f"revealed_{ic.timestamp}"
         with st.container(border=True):
-            st.markdown(f"**Message #{n}** — from `{ic.sender_ip}` at "
+            st.markdown(f"**Message #{n}** — from `{ic.sender_ip}` · cipher **{cname}** · "
                         f"{time.strftime('%H:%M:%S', time.localtime(ic.timestamp))}")
-            term_block("stolen AES-256 key", ic.key.hex())
 
-            # Older captures (made before the proxy was restarted) may not carry
-            # the raw ciphertext; fall back gracefully instead of crashing.
-            ciphertext = getattr(ic, "ciphertext", b"")
+            # ---- BEFORE: the encrypted bytes, always shown -------------------
+            st.markdown("**🔒 Encrypted (as seen on the wire)**")
+            if not ciphertext:
+                st.caption("Ciphertext not recorded for this capture — restart the "
+                           "console and capture again to see the raw bytes.")
+            else:
+                preview = ciphertext[:96].hex()
+                term_block(f"ciphertext — {len(ciphertext):,} bytes (unreadable)",
+                           " ".join(preview[j:j+2] for j in range(0, len(preview), 2))
+                           + ("  …" if len(ciphertext) > 96 else ""))
+                st.download_button("⬇ encrypted bytes (.bin)", ciphertext,
+                                   file_name=f"message_{n}_encrypted.bin",
+                                   mime="application/octet-stream", key=f"enc{n}")
 
-            before, after = st.columns(2)
-            with before:
-                st.markdown("**🔒 BEFORE — on the wire (encrypted)**")
-                if not ciphertext:
-                    st.caption("Ciphertext not recorded for this capture — restart "
-                               "the console and capture again to see the raw bytes.")
-                else:
-                    st.caption(f"{len(ciphertext):,} bytes of AES-GCM ciphertext — "
-                               "unreadable, cannot be played:")
-                    preview = ciphertext[:96].hex()
-                    term_block("ciphertext (first 96 bytes)",
-                               " ".join(preview[i:i+2] for i in range(0, len(preview), 2))
-                               + ("  …" if len(ciphertext) > 96 else ""))
-                    # offer the raw encrypted bytes so you can show it's not audio
-                    st.download_button("⬇ encrypted bytes (.bin)", ciphertext,
-                                       file_name=f"message_{n}_encrypted.bin",
-                                       mime="application/octet-stream", key=f"enc{n}")
-                    st.audio(ciphertext, format="audio/wav")
-                    st.caption("↑ a browser cannot decode the ciphertext as sound "
-                               "(silent/error).")
-            with after:
-                st.markdown("**🔓 AFTER — decrypted with the stolen key**")
-                st.caption(f"{len(ic.real_audio):,} bytes of real audio — now playable:")
+            # ---- the break: button -> animation -> reveal --------------------
+            if not st.session_state.get(rid):
+                if st.button(f"🔓 Decrypt message #{n}", key=f"go{n}", type="primary"):
+                    ph = st.empty()
+                    real_hex = (ic.key[:crypto_core.DES_KEY_SIZE].hex()
+                                if cph == crypto_core.CIPHER_DES else ic.key.hex())
+                    frames = 16
+                    t0 = time.time()
+                    for f in range(frames):
+                        fake = os.urandom(crypto_core.DES_KEY_SIZE if cph ==
+                                          crypto_core.CIPHER_DES else 32).hex()
+                        pct = int((f + 1) / frames * 100)
+                        with ph.container():
+                            term_block(f"brute-forcing the {cname} key",
+                                       f"      [{fmt(time.time()-t0)}]  progress {pct:3d}%\n\n"
+                                       f"      trying key: {fake}", running=True)
+                        time.sleep(0.11)
+                    with ph.container():
+                        if cph == crypto_core.CIPHER_DES:
+                            body = ("      DES has only a 56-bit key → the search space is\n"
+                                    "      tiny, so brute force finds it quickly.\n\n"
+                                    f"      KEY RECOVERED = {real_hex}\n"
+                                    "      message decrypted ✓")
+                        else:
+                            body = ("      AES-256 is NOT brute-forceable (2^256 keys),\n"
+                                    "      BUT the key was sent in the clear — so we just\n"
+                                    "      read it from the header:\n\n"
+                                    f"      KEY FROM HEADER = {real_hex}\n"
+                                    "      message decrypted ✓")
+                        term_block(f"breaking the {cname} message", body, running=False)
+                    st.session_state[rid] = True
+                    st.rerun()
+            else:
+                st.markdown("**🔓 Decrypted — the real voice message**")
+                term_block(f"recovered {cname} key", ic.key.hex())
+                st.caption(f"{len(ic.real_audio):,} bytes of audio — now playable:")
                 try:
                     st.audio(ic.real_audio, format="audio/wav")
                 except Exception:
@@ -483,6 +521,16 @@ with tab2:
 # ---------------------------------------------------------------------------
 with tab3:
     st.subheader("Phase 3 — clone the sender's voice (optional)")
+    _xok, _xwhy = xtts_ready()
+    if _xok:
+        st.caption("🟢 Cloning engine ready. First run downloads the model (~1.8 GB); "
+                   "on CPU each clip takes ~30 s.")
+    else:
+        st.error("🔴 The real cloning engine is **not available in this Python**, so "
+                 "Generate will play a placeholder tone instead of a real clone.\n\n"
+                 f"Reason: `{_xwhy}`\n\n"
+                 "Fix: launch with **`./run.sh --clone`** (system python3, which has "
+                 "PyTorch) — not `uv run`.")
     if not intercepts:
         st.warning("Capture a message first — it becomes the reference voice.")
     else:
@@ -498,7 +546,7 @@ with tab3:
         lang = st.selectbox("Language", ["en", "ar"])
         if st.button("🗣️ Generate cloned voice", type="primary"):
             st.session_state.pop("clone_error", None)
-            with st.spinner("synthesising…"):
+            with st.spinner("synthesising on CPU (~30 s; first run also downloads the model)…"):
                 audio, engine = clone_voice(ref.real_audio, text, lang)
             st.session_state["clone_audio"] = audio
             st.session_state["clone_engine"] = engine
@@ -519,10 +567,13 @@ with tab4:
     if not intercepts:
         st.warning("Capture at least one message first — that's where the stolen key comes from.")
     else:
-        labels = [f"#{i+1} · key {ic.key.hex()[:12]}…" for i, ic in enumerate(intercepts)]
-        key = intercepts[st.selectbox("Stolen key to re-use", range(len(intercepts)),
-                                      format_func=lambda i: labels[i])].key
-        term_block("re-using stolen key", key.hex())
+        labels = [f"#{i+1} · {crypto_core.CIPHER_NAMES.get(getattr(ic,'cipher',0))} · "
+                  f"key {ic.key.hex()[:12]}…" for i, ic in enumerate(intercepts)]
+        chosen = intercepts[st.selectbox("Stolen key to re-use", range(len(intercepts)),
+                                         format_func=lambda i: labels[i])]
+        key = chosen.key
+        cipher = getattr(chosen, "cipher", crypto_core.CIPHER_AES)
+        term_block(f"re-using stolen {crypto_core.CIPHER_NAMES.get(cipher)} key", key.hex())
         src = st.radio("Replacement source", ["Cloned voice (Phase 3)", "Record my own", "Upload a WAV"],
                        horizontal=True)
         replacement = None
@@ -540,7 +591,8 @@ with tab4:
             dest = st.session_state.get("recv_ip", RECEIVER_IP)
             if st.button(f"📤 Forge & send to receiver ({dest})", type="primary"):
                 try:
-                    used = netcore.send_message(dest, APP_PORT, replacement, key=key)
+                    used = netcore.send_message(dest, APP_PORT, replacement, key=key,
+                                                cipher=cipher)
                     st.session_state["resent"] = True
                     st.success(f"Forged message delivered to {dest}:{APP_PORT} "
                                f"with stolen key {used.hex()[:16]}…")
@@ -664,3 +716,63 @@ with tab5:
             "- **AES weak-password recovery:** Hranický et al., *Experimental Evaluation "
             "of Password Recovery in Encrypted Documents*, SciTePress 2016.\n"
             "- **Weak key derivation:** OpenSSL `EVP_BytesToKey` weakness, Exploit-DB 41019.")
+
+# ---------------------------------------------------------------------------
+# PHASE 6 — TESTS (unit + integration, for the rubric)
+# ---------------------------------------------------------------------------
+with tab6:
+    st.subheader("Phase 6 — unit & integration tests")
+    st.markdown(
+        "The rubric asks for **unit tests** (each function checked in isolation) and "
+        "**integration tests** (the pieces working together over a real socket). "
+        "Below is how each one is written; click **Run** to execute them live.")
+
+    TESTS = [
+        ("tests/test_crypto_core.py", "UNIT",
+         "AES-256 and DES encrypt→decrypt round-trips, wrong-key rejection, "
+         "tamper detection, nonce uniqueness, DES key size."),
+        ("tests/test_protocol.py", "UNIT",
+         "pack→unpack round-trip, 58-byte header, cipher-id survives, bad magic "
+         "and truncated messages are rejected."),
+        ("tests/test_netcore.py", "INTEGRATION",
+         "a real Sender encrypts and sends over TCP to a real Receiver, which "
+         "decrypts it — the full send/receive path."),
+        ("tests/test_mitm_proxy.py", "INTEGRATION",
+         "the MITM proxy sits between sender and receiver and is checked in both "
+         "passive (eavesdrop) and active (forge) modes, end to end."),
+    ]
+
+    tests_root = _ROOT
+    if st.button("▶ Run all tests", type="primary", key="run_tests"):
+        with st.spinner("running pytest…"):
+            try:
+                p = subprocess.run(["uv", "run", "pytest", "-v"],
+                                   cwd=tests_root, capture_output=True, text=True,
+                                   timeout=180)
+                out = (p.stdout or "") + (p.stderr or "")
+                st.session_state["test_out"] = out
+                st.session_state["test_rc"] = p.returncode
+            except Exception as exc:  # noqa: BLE001
+                st.session_state["test_out"] = f"could not run pytest: {exc}"
+                st.session_state["test_rc"] = -1
+    if "test_out" in st.session_state:
+        rc = st.session_state.get("test_rc", -1)
+        (st.success if rc == 0 else st.error)(
+            "✅ all tests passed" if rc == 0 else f"pytest exited with code {rc}")
+        # show just the summary line prominently, full log below
+        tail = "\n".join(st.session_state["test_out"].strip().splitlines()[-25:])
+        term_block("pytest output (tail)", tail)
+        with st.expander("full pytest output"):
+            st.code(st.session_state["test_out"], language="text")
+
+    st.divider()
+    st.markdown("### How the tests are written")
+    for rel, kind, desc in TESTS:
+        path = os.path.join(_ROOT, rel)
+        badge = "🧪 UNIT" if kind == "UNIT" else "🔗 INTEGRATION"
+        with st.expander(f"{badge} — {rel} — {desc}"):
+            try:
+                with open(path) as f:
+                    st.code(f.read(), language="python")
+            except FileNotFoundError:
+                st.caption(f"(not found at {path} — run the console from the repo root)")

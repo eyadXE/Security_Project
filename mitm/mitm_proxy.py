@@ -55,6 +55,7 @@ class Intercept:
     nonce: bytes = b""       # raw header nonce (for the before/after view)
     ciphertext: bytes = b""  # the encrypted bytes exactly as seen on the wire
     tag: bytes = b""         # GCM auth tag
+    cipher: int = 0          # crypto_core.CIPHER_AES / CIPHER_DES
 
 
 class MitmProxy:
@@ -127,12 +128,13 @@ class MitmProxy:
 
     def _handle(self, conn: socket.socket, addr) -> None:
         # (1) read the message; the key is in the clear in the header
-        key, nonce, ciphertext, tag = protocol.read_message(conn)
-        print(f"\n[proxy] captured a message from {addr[0]}")
+        key, nonce, ciphertext, tag, cipher = protocol.read_message(conn)
+        print(f"\n[proxy] captured a {crypto_core.CIPHER_NAMES.get(cipher, cipher)} "
+              f"message from {addr[0]}")
         print(f"[proxy] key read from header: {key.hex()}")
 
         # (2) decrypt -- passive observation
-        real_audio = crypto_core.decrypt(key, nonce, ciphertext, tag)
+        real_audio = crypto_core.decrypt(key, nonce, ciphertext, tag, cipher)
         print(f"[proxy] decrypted {len(real_audio):,} bytes")
         real_path = self._save(real_audio, prefix="real")
         print(f"[proxy] saved observed audio -> {real_path}")
@@ -140,16 +142,16 @@ class MitmProxy:
         # (3) choose what to relay
         if self.mode == "passive":
             forwarded_audio = real_audio
-            out_wire = protocol.pack(key, nonce, ciphertext, tag)  # unchanged
+            out_wire = protocol.pack(key, nonce, ciphertext, tag, cipher)  # unchanged
             print("[proxy] passive: relaying the original message unchanged")
         else:  # active
             substitute = self.transform(real_audio) if self.transform else real_audio
             forwarded_audio = substitute
             sub_path = self._save(substitute, prefix="substitute")
             print(f"[proxy] active: substituted audio -> {sub_path}")
-            # re-encrypt the substitute with the same key (fresh nonce)
-            n2, ct2, tag2 = crypto_core.encrypt(substitute, key)
-            out_wire = protocol.pack(key, n2, ct2, tag2)
+            # re-encrypt the substitute with the same key + cipher (fresh nonce)
+            n2, ct2, tag2 = crypto_core.encrypt(substitute, key, cipher)
+            out_wire = protocol.pack(key, n2, ct2, tag2, cipher)
             print("[proxy] re-encrypted substitute with the same key")
 
         # (4) relay to the real receiver
@@ -164,7 +166,7 @@ class MitmProxy:
         with self._lock:
             self._intercepts.append(
                 Intercept(key, real_audio, forwarded_audio, addr[0], time.time(),
-                          nonce=nonce, ciphertext=ciphertext, tag=tag)
+                          nonce=nonce, ciphertext=ciphertext, tag=tag, cipher=cipher)
             )
 
     def _save(self, audio: bytes, prefix: str) -> str:

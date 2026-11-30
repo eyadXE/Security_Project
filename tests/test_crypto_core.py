@@ -139,3 +139,26 @@ def test_empty_message_round_trip():
     recovered = crypto_core.decrypt(key, nonce, ciphertext, tag)
 
     assert recovered == b""
+
+
+# ---------------------------------------------------------------------------
+# CASE 7: DES (the weak cipher) still round-trips. The sender can choose DES;
+#         it must encrypt and decrypt correctly, just like AES.
+# ---------------------------------------------------------------------------
+def test_des_round_trip():
+    message = b"meet me at the old bridge"
+    key = crypto_core.generate_key(crypto_core.CIPHER_DES)
+    nonce, ciphertext, tag = crypto_core.encrypt(message, key, crypto_core.CIPHER_DES)
+    recovered = crypto_core.decrypt(key, nonce, ciphertext, tag, crypto_core.CIPHER_DES)
+    assert recovered == message
+
+
+# ---------------------------------------------------------------------------
+# CASE 8: a DES key is only 8 bytes of real key material (56 effective bits) --
+#         which is exactly why it is brute-forceable and AES-256 is not.
+# ---------------------------------------------------------------------------
+def test_des_key_is_small():
+    key = crypto_core.generate_key(crypto_core.CIPHER_DES)
+    assert len(key) == crypto_core.KEY_SIZE          # padded to 32 on the wire
+    assert key[crypto_core.DES_KEY_SIZE:] == b"\x00" * (crypto_core.KEY_SIZE
+                                                        - crypto_core.DES_KEY_SIZE)

@@ -35,49 +35,67 @@ Three pieces of data flow through this module:
                        The receiver re-checks it to detect tampering.
 """
 
-from Crypto.Cipher import AES
+from Crypto.Cipher import AES, DES
 from Crypto.Random import get_random_bytes
 
 # --- fixed sizes, in bytes (these match the wire protocol in PROJECT_PLAN.md) ---
 KEY_SIZE = 32    # 256-bit AES key -> AES-256 = 14 rounds (slides 41-42)
 NONCE_SIZE = 12  # 96-bit nonce  (the recommended size for GCM)
-TAG_SIZE = 16    # 128-bit authentication tag
+TAG_SIZE = 16    # 128-bit authentication tag (the fixed wire field)
+DES_KEY_SIZE = 8  # 64-bit DES key (only 56 bits are effective: the weak cipher)
+DES_TAG_SIZE = 8  # DES-EAX tag is one block (8 bytes); padded to TAG_SIZE on wire
+
+# Which cipher a message uses. The sender chooses; the byte travels in the header
+# so the receiver and the MITM both know how to decrypt.
+CIPHER_AES = 0   # AES-256-GCM  — strong, modern (the project's default)
+CIPHER_DES = 1   # DES in EAX   — the weak 56-bit cipher from the article;
+                 #                brute-forceable, kept to demonstrate that.
+CIPHER_NAMES = {CIPHER_AES: "AES-256-GCM", CIPHER_DES: "DES-56 (weak)"}
 
 
-def generate_key() -> bytes:
-    """Create a fresh random 32-byte AES key.
+def generate_key(cipher: int = CIPHER_AES) -> bytes:
+    """Create a fresh random key, returned as a 32-byte field for the wire.
 
-    get_random_bytes() uses the operating system's secure randomness source,
-    so the key is unpredictable. The Sender calls this once per message.
+    For DES only the first 8 bytes are the real key (the rest are padding), so
+    the on-the-wire key field is always 32 bytes regardless of cipher.
     """
+    if cipher == CIPHER_DES:
+        return get_random_bytes(DES_KEY_SIZE) + b"\x00" * (KEY_SIZE - DES_KEY_SIZE)
     return get_random_bytes(KEY_SIZE)
 
 
-def encrypt(plaintext: bytes, key: bytes) -> tuple[bytes, bytes, bytes]:
-    """Encrypt `plaintext` with `key`.
+def _cipher_obj(key: bytes, nonce: bytes, cipher: int):
+    """Build the right cipher object for `cipher`, slicing the key to size."""
+    if cipher == CIPHER_DES:
+        return DES.new(key[:DES_KEY_SIZE], DES.MODE_EAX, nonce=nonce,
+                       mac_len=DES_TAG_SIZE)
+    return AES.new(key[:KEY_SIZE], AES.MODE_GCM, nonce=nonce)
 
-    Returns three byte strings: (nonce, ciphertext, tag).
-      - nonce      : generated fresh here, every call.
-      - ciphertext : the scrambled data (same length as the plaintext).
-      - tag        : GCM's integrity fingerprint.
 
-    The caller sends all three (plus the key, in our scenario) to the receiver.
+def encrypt(plaintext: bytes, key: bytes, cipher: int = CIPHER_AES) -> tuple[bytes, bytes, bytes]:
+    """Encrypt `plaintext` with `key` using `cipher`.
+
+    Returns (nonce, ciphertext, tag). Both AES-GCM and DES-EAX produce a nonce
+    and an authentication tag, so the wire format is identical for either.
     """
     nonce = get_random_bytes(NONCE_SIZE)          # new random nonce every time
-    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
-    ciphertext, tag = cipher.encrypt_and_digest(plaintext)  # scramble + fingerprint
+    c = _cipher_obj(key, nonce, cipher)
+    ciphertext, tag = c.encrypt_and_digest(plaintext)  # scramble + fingerprint
+    tag = tag.ljust(TAG_SIZE, b"\x00")[:TAG_SIZE]   # pad DES's short tag to 16
     return nonce, ciphertext, tag
 
 
-def decrypt(key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes) -> bytes:
+def decrypt(key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes,
+            cipher: int = CIPHER_AES) -> bytes:
     """Reverse of encrypt(): turn the scrambled bytes back into the original.
 
-    decrypt_and_verify() checks the tag first. If the ciphertext (or tag, or
-    nonce) was altered in transit, it raises ValueError instead of returning
-    garbage -- that is GCM's tamper detection in action.
+    decrypt_and_verify() checks the tag first. If anything was altered in
+    transit, it raises ValueError instead of returning garbage.
     """
-    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
-    return cipher.decrypt_and_verify(ciphertext, tag)  # raises ValueError if tampered
+    c = _cipher_obj(key, nonce, cipher)
+    if cipher == CIPHER_DES:
+        tag = tag[:DES_TAG_SIZE]        # strip the wire padding back to 8 bytes
+    return c.decrypt_and_verify(ciphertext, tag)  # raises ValueError if tampered
 
 
 # -------------------------------------------------------------------------

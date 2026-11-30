@@ -40,30 +40,37 @@ VERSION = 1          # protocol version number
 
 # struct format string. "!" = network byte order (big-endian), the standard on
 # the wire. 4s=4 bytes, B=1 byte, 32s=32 bytes, 12s=12 bytes, Q=8-byte unsigned.
-HEADER_FORMAT = "!4sB32s12sQ"
-HEADER_SIZE = struct.calcsize(HEADER_FORMAT)   # = 57 bytes
+# "!" = network byte order. 4s magic, B version, B cipher-id, 32s key,
+# 12s nonce, Q payload_len. The cipher-id byte tells the receiver/MITM whether
+# this message is AES-256-GCM (0) or DES-56 (1).
+HEADER_FORMAT = "!4sBB32s12sQ"
+HEADER_SIZE = struct.calcsize(HEADER_FORMAT)   # = 58 bytes
 TAG_SIZE = crypto_core.TAG_SIZE                # = 16 bytes
 
 
-def pack(key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes) -> bytes:
-    """Turn the four parts of an encrypted message into ONE byte string.
+def pack(key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes,
+         cipher: int = crypto_core.CIPHER_AES) -> bytes:
+    """Turn the parts of an encrypted message into ONE byte string.
 
+    `key` is stored as a fixed 32-byte field (DES keys are padded).
     This is what the Sender hands to the socket's sendall().
     """
-    header = struct.pack(HEADER_FORMAT, MAGIC, VERSION, key, nonce, len(ciphertext))
+    key = key.ljust(crypto_core.KEY_SIZE, b"\x00")[:crypto_core.KEY_SIZE]
+    header = struct.pack(HEADER_FORMAT, MAGIC, VERSION, cipher, key, nonce,
+                         len(ciphertext))
     return header + ciphertext + tag
 
 
-def unpack(message: bytes) -> tuple[bytes, bytes, bytes, bytes]:
-    """Reverse of pack(): split a complete message back into its four parts.
+def unpack(message: bytes) -> tuple[bytes, bytes, bytes, bytes, int]:
+    """Reverse of pack(): split a complete message into its parts.
 
-    Returns (key, nonce, ciphertext, tag). Raises ValueError if the bytes are
-    not a valid message (wrong magic, wrong version, or truncated).
+    Returns (key, nonce, ciphertext, tag, cipher). Raises ValueError if the
+    bytes are not a valid message (wrong magic, wrong version, or truncated).
     """
     if len(message) < HEADER_SIZE:
         raise ValueError("message too short to contain a header")
 
-    magic, version, key, nonce, payload_len = struct.unpack(
+    magic, version, cipher, key, nonce, payload_len = struct.unpack(
         HEADER_FORMAT, message[:HEADER_SIZE]
     )
 
@@ -78,7 +85,7 @@ def unpack(message: bytes) -> tuple[bytes, bytes, bytes, bytes]:
 
     ciphertext = message[HEADER_SIZE:HEADER_SIZE + payload_len]
     tag = message[HEADER_SIZE + payload_len:expected_total]
-    return key, nonce, ciphertext, tag
+    return key, nonce, ciphertext, tag, cipher
 
 
 # ---------------------------------------------------------------------------
@@ -98,14 +105,14 @@ def recv_exact(sock, n: int) -> bytes:
     return b"".join(chunks)
 
 
-def read_message(sock) -> tuple[bytes, bytes, bytes, bytes]:
+def read_message(sock) -> tuple[bytes, bytes, bytes, bytes, int]:
     """Read one full message straight from a socket: header, then ciphertext,
-    then tag. Returns (key, nonce, ciphertext, tag).
+    then tag. Returns (key, nonce, ciphertext, tag, cipher).
 
     The Receiver and the MITM both use this to pull a message off the wire.
     """
     header = recv_exact(sock, HEADER_SIZE)
-    magic, version, key, nonce, payload_len = struct.unpack(HEADER_FORMAT, header)
+    magic, version, cipher, key, nonce, payload_len = struct.unpack(HEADER_FORMAT, header)
 
     if magic != MAGIC:
         raise ValueError(f"bad magic: expected {MAGIC!r}, got {magic!r}")
@@ -114,7 +121,7 @@ def read_message(sock) -> tuple[bytes, bytes, bytes, bytes]:
 
     ciphertext = recv_exact(sock, payload_len)
     tag = recv_exact(sock, TAG_SIZE)
-    return key, nonce, ciphertext, tag
+    return key, nonce, ciphertext, tag, cipher
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +142,7 @@ if __name__ == "__main__":
     print("  ^ notice the 32-byte AES key is right there in the header, readable")
 
     # The receiver side:
-    r_key, r_nonce, r_ct, r_tag = unpack(wire_bytes)
-    recovered = crypto_core.decrypt(r_key, r_nonce, r_ct, r_tag)
+    r_key, r_nonce, r_ct, r_tag, r_cipher = unpack(wire_bytes)
+    recovered = crypto_core.decrypt(r_key, r_nonce, r_ct, r_tag, r_cipher)
     print("Recovered message  :", recovered)
     print("Matches original?  :", recovered == original)

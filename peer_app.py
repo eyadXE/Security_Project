@@ -31,6 +31,7 @@ import time
 
 import streamlit as st
 
+import crypto_core
 import netcore
 
 # Default listen port; overridable via env so two instances can run on one machine
@@ -90,6 +91,13 @@ with tab_send:
         "Receiver port", min_value=1024, max_value=65535, value=DEFAULT_PORT, step=1
     )
 
+    cipher_label = st.radio(
+        "Encryption technique",
+        ["AES-256-GCM (strong, modern)", "DES-56 (the weak cipher from the article)"],
+        help="AES-256 is unbreakable by brute force. DES uses a 56-bit key — the "
+             "article's example of encryption that is easy to break by brute force.")
+    cipher_id = crypto_core.CIPHER_DES if cipher_label.startswith("DES") else crypto_core.CIPHER_AES
+
     audio = st.audio_input("Record your voice message (aim for ~1 minute)")
 
     if audio is not None:
@@ -99,11 +107,13 @@ with tab_send:
 
         if st.button("🔐 Encrypt & Send", type="primary"):
             try:
-                key = netcore.send_message(receiver_ip, int(receiver_port), audio_bytes)
+                key = netcore.send_message(receiver_ip, int(receiver_port), audio_bytes,
+                                           cipher=cipher_id)
                 st.success(
-                    f"Sent {len(audio_bytes):,} bytes to {receiver_ip}:{int(receiver_port)}."
+                    f"Sent {len(audio_bytes):,} bytes to {receiver_ip}:{int(receiver_port)} "
+                    f"using {crypto_core.CIPHER_NAMES[cipher_id]}."
                 )
-                st.caption(f"AES-256 key used (first 16 hex): {key.hex()[:16]}…")
+                st.caption(f"Key used (first 16 hex): {key.hex()[:16]}…")
             except Exception as exc:
                 st.error(f"Could not send: {exc}")
 

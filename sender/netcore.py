@@ -28,22 +28,24 @@ DEFAULT_PORT = 12347  # the TCP port both peers agree on (from PROJECT_PLAN.md)
 # ---------------------------------------------------------------------------
 # Sending
 # ---------------------------------------------------------------------------
-def send_message(host: str, port: int, audio_bytes: bytes, key: bytes | None = None) -> bytes:
+def send_message(host: str, port: int, audio_bytes: bytes, key: bytes | None = None,
+                 cipher: int = crypto_core.CIPHER_AES) -> bytes:
     """Encrypt `audio_bytes` and send it to the peer at (host, port).
 
     Steps (this is the whole Sender pipeline in 4 lines):
-      1. make/reuse an AES key
+      1. make/reuse a key for the chosen cipher
       2. encrypt the audio            -> crypto_core.encrypt
       3. pack it into wire bytes      -> protocol.pack
       4. open a TCP connection and send everything
 
-    Returns the AES key that was used (handy for logging/demos).
+    `cipher` is crypto_core.CIPHER_AES (default) or CIPHER_DES (the weak one).
+    Returns the key that was used (handy for logging/demos).
     """
     if key is None:
-        key = crypto_core.generate_key()
+        key = crypto_core.generate_key(cipher)
 
-    nonce, ciphertext, tag = crypto_core.encrypt(audio_bytes, key)
-    wire = protocol.pack(key, nonce, ciphertext, tag)
+    nonce, ciphertext, tag = crypto_core.encrypt(audio_bytes, key, cipher)
+    wire = protocol.pack(key, nonce, ciphertext, tag, cipher)
 
     # create_connection handles DNS + connect; the `with` closes it for us.
     with socket.create_connection((host, port), timeout=10) as sock:
@@ -116,8 +118,8 @@ class Receiver:
 
     def _handle(self, conn: socket.socket, addr) -> None:
         """Read one full message, decrypt it, and store the audio."""
-        key, nonce, ciphertext, tag = protocol.read_message(conn)
-        audio = crypto_core.decrypt(key, nonce, ciphertext, tag)  # raises if tampered
+        key, nonce, ciphertext, tag, cipher = protocol.read_message(conn)
+        audio = crypto_core.decrypt(key, nonce, ciphertext, tag, cipher)  # raises if tampered
         with self._lock:
             self._messages.append(ReceivedMessage(audio, addr[0], time.time()))
 
