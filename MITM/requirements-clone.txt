@@ -8,3 +8,7 @@ coqui-tts
 torchaudio          # audio IO backend TTS needs
 torchcodec          # required by PyTorch >= 2.9 for audio decoding
 six                 # small dep some TTS phonemizers import
+
+# Offline fallback TTS (no PyTorch needed). Windows uses built-in SAPI5;
+# on Linux also install the engine:  sudo apt install -y espeak-ng
+pyttsx3

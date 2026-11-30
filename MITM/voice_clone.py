@@ -221,3 +221,46 @@ if __name__ == "__main__":
     with open(args.out, "wb") as f:
         f.write(result)
     print(f"[voice_clone] wrote {len(result):,} bytes -> {args.out}")
+
+
+# ---------------------------------------------------------------------------
+# Fallback TTS that needs NO PyTorch (for machines where XTTS is unavailable).
+# Uses pyttsx3: Windows SAPI5 (built in) or, on Linux, the espeak-ng binary.
+# It produces a generic voice (not a clone of the sender) but a real, intelligible
+# spoken message — enough to forge and demonstrate the active attack.
+# ---------------------------------------------------------------------------
+def tts_fallback(text: str, language: str = "en") -> bytes:
+    """Return WAV bytes of `text` spoken by the OS text-to-speech engine."""
+    if not text:
+        raise ValueError("text must not be empty")
+    import pyttsx3
+
+    engine = pyttsx3.init()
+    # best-effort: choose a voice whose id/name mentions the language
+    try:
+        for v in engine.getProperty("voices"):
+            meta = f"{getattr(v, 'id', '')} {getattr(v, 'name', '')}".lower()
+            langs = [l.decode() if isinstance(l, bytes) else str(l)
+                     for l in getattr(v, "languages", [])]
+            if language in meta or any(language in str(l).lower() for l in langs):
+                engine.setProperty("voice", v.id)
+                break
+    except Exception:
+        pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out_path = os.path.join(tmp, "tts.wav")
+        engine.save_to_file(text, out_path)
+        engine.runAndWait()
+        with open(out_path, "rb") as f:
+            return f.read()
+
+
+def tts_available() -> bool:
+    """True if the offline fallback TTS engine can be initialised."""
+    try:
+        import pyttsx3
+        pyttsx3.init()
+        return True
+    except Exception:
+        return False
