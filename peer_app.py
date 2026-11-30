@@ -25,6 +25,7 @@ hands back the same object on every rerun. The background listener keeps running
 the whole time, quietly collecting messages.
 """
 
+import os
 import socket
 import time
 
@@ -32,7 +33,9 @@ import streamlit as st
 
 import netcore
 
-DEFAULT_PORT = netcore.DEFAULT_PORT  # 12347
+# Default listen port; overridable via env so two instances can run on one machine
+# (e.g. a sender and a receiver side by side for a local demo).
+DEFAULT_PORT = int(os.environ.get("PEER_LISTEN_PORT", netcore.DEFAULT_PORT))  # 12347
 
 
 # ---------------------------------------------------------------------------
