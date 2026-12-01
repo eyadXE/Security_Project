@@ -499,11 +499,20 @@ with tab1:
         f"- **`arp.spoof.internal true`** — poisons traffic **between the two LAN devices** "
         f"(sender↔receiver), not just toward the gateway; without it the voice messages "
         f"never reach you.")
-    st.caption("To undo afterwards: `sudo iptables -D FORWARD -i " + iface + " -o " + iface +
-               " -j ACCEPT`, `sudo iptables -t nat -F`, `sudo sysctl -w net.ipv4.ip_forward=0`.")
-    st.caption("Leave bettercap running — it holds the spoof. Ctrl+C restores the network. "
-               "The proxy auto-detects each connection's real destination port, so it "
-               "relays to the receiver on whatever port the sender actually used.")
+    st.caption("Leave bettercap running — it holds the spoof. The proxy auto-detects each "
+               "connection's real destination port, so it relays to the receiver on "
+               "whatever port the sender actually used.")
+
+    st.markdown("#### 🧹 Stop the attack & restore the network (run when you're done)")
+    st.code(f"# Ctrl+C the bettercap window first, then:\n"
+            f"sudo iptables -D FORWARD -i {iface} -o {iface} -j ACCEPT\n"
+            f"sudo iptables -t nat -D PREROUTING -i {iface} -s {sip} "
+            f"-p tcp --dport {dport} -j REDIRECT --to-port {PROXY_PORT}\n"
+            f"sudo sysctl -w net.ipv4.ip_forward=0\n"
+            f"sudo systemctl restart NetworkManager",
+            language="bash")
+    st.caption("This removes exactly the two rules you added and turns forwarding back off, "
+               "so the victims get their normal network back.")
 
     st.markdown("### D. On the other two laptops")
     st.info(f"**Receiver laptop:** run the peer app, listening on port **{int(app_port)}**.\n\n"
