@@ -32,9 +32,27 @@ file.
 import argparse
 import os
 import socket
+import struct
 import sys
 import threading
 import time
+
+# SO_ORIGINAL_DST: on Linux, after an iptables REDIRECT, this socket option on
+# the accepted connection returns the ORIGINAL destination (the receiver's IP and
+# port the sender was really aiming at) before the redirect rewrote it. This lets
+# the proxy relay to the correct port automatically, whatever port the sender used.
+_SO_ORIGINAL_DST = 80
+
+
+def _original_dst(conn: "socket.socket"):
+    """Return (ip, port) the connection was originally headed to, or None."""
+    try:
+        data = conn.getsockopt(socket.SOL_IP, _SO_ORIGINAL_DST, 16)
+        port = struct.unpack("!H", data[2:4])[0]
+        ip = socket.inet_ntoa(data[4:8])
+        return ip, port
+    except Exception:
+        return None
 from dataclasses import dataclass
 
 # Allow this script to import the project's root modules however it is launched.
@@ -131,10 +149,20 @@ class MitmProxy:
                 conn.close()
 
     def _handle(self, conn: socket.socket, addr) -> None:
+        # Where was this connection really headed? After an iptables REDIRECT the
+        # original destination (receiver IP + the port the sender chose) is
+        # recoverable via SO_ORIGINAL_DST. Use it so we relay to the right port
+        # no matter which port the sender used. Fall back to the configured
+        # target when it is unavailable (e.g. a direct, non-redirected connect).
+        rhost, rport = self.target_host, self.target_port
+        odst = _original_dst(conn)
+        if odst and odst[1] != self.listen_port:
+            rhost, rport = odst
+
         # (1) read the message; the key is in the clear in the header
         key, nonce, ciphertext, tag, cipher = protocol.read_message(conn)
         print(f"\n[proxy] captured a {crypto_core.CIPHER_NAMES.get(cipher, cipher)} "
-              f"message from {addr[0]}")
+              f"message from {addr[0]} (originally to {rhost}:{rport})")
         print(f"[proxy] key read from header: {key.hex()}")
 
         # (2) decrypt -- passive observation
@@ -162,13 +190,12 @@ class MitmProxy:
             out_wire = protocol.pack(key, n2, ct2, tag2, cipher)
             print("[proxy] re-encrypted substitute with the same key")
 
-        # (4) relay to the real receiver (unless the channel is cut)
+        # (4) relay to the real receiver on its real port (unless the channel is cut)
         if out_wire is not None:
             try:
-                with socket.create_connection((self.target_host, self.target_port),
-                                              timeout=10) as fwd:
+                with socket.create_connection((rhost, rport), timeout=10) as fwd:
                     fwd.sendall(out_wire)
-                print(f"[proxy] relayed to {self.target_host}:{self.target_port}")
+                print(f"[proxy] relayed to {rhost}:{rport}")
             except Exception as exc:
                 print(f"[proxy] could not relay to receiver: {exc}")
 
