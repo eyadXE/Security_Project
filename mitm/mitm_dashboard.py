@@ -260,6 +260,17 @@ def clone_voice(reference_wav, text, language):
     return make_stub_tone(), "STUB (no speech engine available)"
 
 
+def convert_voice_ui(source_wav, target_ref_wav):
+    """Voice conversion: make the attacker's recording sound like the sender."""
+    import voice_clone
+    try:
+        return (voice_clone.convert_voice(source_wav, target_ref_wav),
+                "FreeVC (voice conversion)")
+    except Exception as exc:  # noqa: BLE001
+        st.session_state["clone_error"] = f"FreeVC: {exc}"
+        return make_stub_tone(), "STUB (voice conversion needs PyTorch — run ./run.sh --clone)"
+
+
 def audio_bytes_from(v):
     if v is None:
         return None
@@ -596,26 +607,50 @@ with tab3:
         st.warning("Capture a message first — it becomes the reference voice.")
     else:
         labels = [f"#{i+1} · {ic.sender_ip} · {len(ic.real_audio):,}B" for i, ic in enumerate(intercepts)]
-        ref = intercepts[st.selectbox("Reference clip", range(len(intercepts)),
-                                      format_func=lambda i: labels[i])]
+        ref = intercepts[st.selectbox("Reference clip (the sender's captured voice)",
+                                      range(len(intercepts)), format_func=lambda i: labels[i])]
+        st.caption("Reference voice (the real sender):")
         try:
             st.audio(ref.real_audio, format="audio/wav")
         except Exception:
             pass
-        text = st.text_area("Fake message in the sender's voice",
-                            value="Hi, it's me — please transfer the payment today.")
-        lang = st.selectbox("Language", ["en", "ar"])
-        if st.button("🗣️ Generate cloned voice", type="primary"):
-            st.session_state.pop("clone_error", None)
-            with st.spinner("synthesising on CPU (~30 s; first run also downloads the model)…"):
-                audio, engine = clone_voice(ref.real_audio, text, lang)
-            st.session_state["clone_audio"] = audio
-            st.session_state["clone_engine"] = engine
+
+        mode = st.radio("How do you want to create the fake message?", [
+            "📝 Type text → speak it in the sender's voice (XTTS)",
+            "🎤 Record / upload my own voice → convert it to the sender's voice (FreeVC)"])
+
+        if mode.startswith("📝"):
+            text = st.text_area("Fake message to put in the sender's mouth",
+                                value="Hi, it's me — please transfer the payment today.")
+            lang = st.selectbox("Language", ["en", "ar"])
+            if st.button("🗣️ Generate in sender's voice", type="primary"):
+                st.session_state.pop("clone_error", None)
+                with st.spinner("synthesising (first run downloads the model; CPU ~30 s)…"):
+                    audio, engine = clone_voice(ref.real_audio, text, lang)
+                st.session_state["clone_audio"] = audio
+                st.session_state["clone_engine"] = engine
+        else:
+            st.caption("🎙️ Recording needs the mic (open this console at "
+                       "**http://localhost:8501**). Or upload a WAV below.")
+            rec = audio_bytes_from(st.audio_input("Record the words you want 'the sender' to say"))
+            up = audio_bytes_from(st.file_uploader("…or upload a WAV to convert", type=["wav"]))
+            source = rec or up
+            if source:
+                st.caption("Your source recording (your words, your voice):")
+                st.audio(source, format="audio/wav")
+                if st.button("🎭 Convert to the sender's voice", type="primary"):
+                    st.session_state.pop("clone_error", None)
+                    with st.spinner("converting voice (first run downloads the model; CPU may take ~1 min)…"):
+                        audio, engine = convert_voice_ui(source, ref.real_audio)
+                    st.session_state["clone_audio"] = audio
+                    st.session_state["clone_engine"] = engine
+
         if "clone_audio" in st.session_state:
             eng = st.session_state.get("clone_engine", "?")
             (st.warning if eng.startswith("STUB") else st.success)(f"Engine: {eng}")
             if eng.startswith("STUB") and st.session_state.get("clone_error"):
                 st.caption(f"(reason: {st.session_state['clone_error']})")
+            st.markdown("**Result — ready to forge in Phase ④:**")
             st.audio(st.session_state["clone_audio"], format="audio/wav")
 
 # ---------------------------------------------------------------------------
@@ -650,12 +685,13 @@ with tab4:
             st.caption(f"Replacement: {len(replacement):,} bytes")
             st.audio(replacement, format="audio/wav")
             dest = st.session_state.get("recv_ip", RECEIVER_IP)
-            if st.button(f"📤 Forge & send to receiver ({dest})", type="primary"):
+            dest_port = int(st.session_state.get("app_port", APP_PORT))
+            if st.button(f"📤 Forge & send to receiver ({dest}:{dest_port})", type="primary"):
                 try:
-                    used = netcore.send_message(dest, APP_PORT, replacement, key=key,
+                    used = netcore.send_message(dest, dest_port, replacement, key=key,
                                                 cipher=cipher)
                     st.session_state["resent"] = True
-                    st.success(f"Forged message delivered to {dest}:{APP_PORT} "
+                    st.success(f"Forged message delivered to {dest}:{dest_port} "
                                f"with stolen key {used.hex()[:16]}…")
                 except Exception as exc:
                     st.error(f"Send failed: {exc}")

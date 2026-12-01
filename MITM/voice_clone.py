@@ -33,9 +33,13 @@ import tempfile
 
 # XTTS-v2 model identifier in the Coqui model zoo.
 _MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
+# FreeVC voice-conversion model: converts SOURCE speech to a TARGET speaker's
+# voice (audio -> audio), used for "record my voice, make it the sender's".
+_VC_MODEL_NAME = "voice_conversion_models/multilingual/vctk/freevc24"
 
 # Loaded once and reused -- loading the model is the slow part, so we keep it.
 _model = None
+_vc_model = None
 
 
 def _get_model(force_cpu: bool = False):
@@ -57,8 +61,24 @@ def _get_model(force_cpu: bool = False):
     os.environ.setdefault("COQUI_TOS_AGREED", "1")
 
     import torch                   # lazy: only needed on the synthesis machine
+    _prepare_torch(torch)
 
-    # --- fix (1): make torch.load accept the trusted XTTS checkpoint ----------
+    from TTS.api import TTS        # pip package: coqui-tts  (the maintained fork)
+
+    device = _pick_device(torch, force_cpu)
+    print(f"[voice_clone] loading XTTS-v2 on {device} (first run downloads ~1.8 GB)…")
+    _model = TTS(_MODEL_NAME).to(device)
+    print("[voice_clone] model ready")
+    return _model
+
+
+def _prepare_torch(torch):
+    """Apply the fixes that let modern PyTorch load the trusted Coqui models:
+      1. torch >= 2.6 defaults torch.load(weights_only=True) and refuses the
+         checkpoint — allow-list the config classes and force weights_only=False.
+      2. newer torchaudio routes audio IO through torchcodec/FFmpeg, which may be
+         absent — reroute torchaudio.load/save to soundfile.
+    """
     try:
         from TTS.tts.configs.xtts_config import XttsConfig
         from TTS.tts.models.xtts import XttsAudioConfig, XttsArgs
@@ -67,7 +87,7 @@ def _get_model(force_cpu: bool = False):
             [XttsConfig, XttsAudioConfig, XttsArgs, BaseDatasetConfig]
         )
     except Exception:
-        pass  # older/newer layouts: the monkeypatch below still covers us
+        pass  # the monkeypatch below still covers us
     if not getattr(torch.load, "_xtts_patched", False):
         _orig_load = torch.load
 
@@ -77,20 +97,7 @@ def _get_model(force_cpu: bool = False):
 
         _load._xtts_patched = True
         torch.load = _load
-
-    # --- fix (3): decode the reference WAV with soundfile, not torchcodec -----
-    # Newer torchaudio routes audio IO through torchcodec, which needs a specific
-    # FFmpeg build that may be absent. We already have libsndfile (soundfile), so
-    # replace torchaudio.load with a soundfile-backed loader that always works.
     _patch_audio_io(torch)
-
-    from TTS.api import TTS        # pip package: coqui-tts  (the maintained fork)
-
-    device = _pick_device(torch, force_cpu)
-    print(f"[voice_clone] loading XTTS-v2 on {device} (first run downloads ~1.8 GB)…")
-    _model = TTS(_MODEL_NAME).to(device)
-    print("[voice_clone] model ready")
-    return _model
 
 
 def _pick_device(torch, force_cpu):
@@ -264,3 +271,60 @@ def tts_available() -> bool:
         return True
     except Exception:
         return False
+
+
+def _get_vc_model(force_cpu: bool = False):
+    """Load the FreeVC voice-conversion model once and cache it."""
+    global _vc_model
+    if _vc_model is not None:
+        return _vc_model
+    os.environ.setdefault("COQUI_TOS_AGREED", "1")
+    import torch
+    _prepare_torch(torch)
+    from TTS.api import TTS
+    device = _pick_device(torch, force_cpu)
+    print(f"[voice_clone] loading FreeVC voice-conversion on {device} "
+          f"(first run downloads the model)…")
+    _vc_model = TTS(model_name=_VC_MODEL_NAME).to(device)
+    print("[voice_clone] voice-conversion model ready")
+    return _vc_model
+
+
+def convert_voice(source_wav: bytes, target_ref_wav: bytes) -> bytes:
+    """Convert SOURCE speech so it sounds like the TARGET speaker.
+
+    Args:
+      source_wav     : WAV bytes the attacker recorded (the words to say).
+      target_ref_wav : WAV bytes of the voice to imitate (the intercepted
+                       sender audio). The output keeps the source's words but
+                       the target's voice.
+    Returns WAV bytes. Needs PyTorch (same machine as XTTS).
+    """
+    def _run(model):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src.wav")
+            tgt = os.path.join(tmp, "tgt.wav")
+            out = os.path.join(tmp, "out.wav")
+            with open(src, "wb") as f:
+                f.write(source_wav)
+            with open(tgt, "wb") as f:
+                f.write(target_ref_wav)
+            model.voice_conversion_to_file(source_wav=src, target_wav=tgt,
+                                           file_path=out)
+            with open(out, "rb") as f:
+                return f.read()
+
+    try:
+        return _run(_get_vc_model())
+    except Exception as exc:
+        if "out of memory" in str(exc).lower() or "cuda" in str(exc).lower():
+            global _vc_model
+            print(f"[voice_clone] VC GPU failed ({exc}); retrying on CPU…")
+            _vc_model = None
+            try:
+                import torch
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+            return _run(_get_vc_model(force_cpu=True))
+        raise
