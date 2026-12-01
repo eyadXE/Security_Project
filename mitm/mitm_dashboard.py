@@ -467,6 +467,12 @@ with tab1:
     sip = sender_ip or "<sender-ip>"
     rip = recv_ip or "<receiver-ip>"
 
+    if not st.session_state.get("recv_ip"):
+        st.warning("⚠️ **Scan and pick the RECEIVER above before you attack.** Until you "
+                   "do, the proxy has no real receiver to relay to (it would otherwise "
+                   "point at itself). A built-in loop guard now prevents any flood, but "
+                   "the message won't reach the receiver until the receiver IP is set.")
+
     st.markdown("### B. Which port is the sender using?")
     colp = st.columns([2, 3])
     app_port = colp[0].number_input("Receiver's listening port", min_value=1,

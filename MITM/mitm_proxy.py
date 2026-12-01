@@ -113,9 +113,32 @@ class MitmProxy:
         self._server_socks: list[socket.socket] = []
         self._threads: list[threading.Thread] = []
         self._listen_ports: set[int] = set()   # all ports WE listen on
+        self._own_ips: set[str] = set()        # this host's own IPs (loop guard)
+        self._active = 0                       # in-flight handlers (flood cap)
+        self.max_active = 40                   # hard ceiling: never flood
         self._running = False
 
         os.makedirs(self.loot_dir, exist_ok=True)
+
+    @staticmethod
+    def _local_ips() -> set:
+        ips = {"127.0.0.1", "0.0.0.0", "localhost", "::1"}
+        try:
+            host = socket.gethostname()
+            for info in socket.getaddrinfo(host, None):
+                ips.add(info[4][0])
+        except Exception:
+            pass
+        try:  # the primary outbound IP
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80)); ips.add(s.getsockname()[0]); s.close()
+        except Exception:
+            pass
+        return ips
+
+    def _would_loop(self, host: str, port: int) -> bool:
+        """True if relaying to (host, port) would hit one of OUR own listeners."""
+        return port in self._listen_ports and host in self._own_ips
 
     # -- lifecycle ---------------------------------------------------------
     def _bind(self, port: int) -> socket.socket:
@@ -139,6 +162,7 @@ class MitmProxy:
                 except OSError as exc:
                     print(f"[proxy] could not bind extra port {p}: {exc}")
         self._listen_ports = {s.getsockname()[1] for s in self._server_socks}
+        self._own_ips = self._local_ips()
         for s in self._server_socks:
             t = threading.Thread(target=self._accept_loop, args=(s,), daemon=True)
             t.start()
@@ -166,12 +190,28 @@ class MitmProxy:
                 conn, addr = server_sock.accept()
             except OSError:
                 break
+            # Hard flood cap: if too many handlers are already in flight (e.g. a
+            # misconfiguration caused a relay loop), drop new connections instead
+            # of melting the machine.
+            with self._lock:
+                if self._active >= self.max_active:
+                    too_many = True
+                else:
+                    self._active += 1
+                    too_many = False
+            if too_many:
+                print(f"[proxy] FLOOD GUARD: {self._active} active handlers — dropping "
+                      f"{addr}. Likely a relay loop; check the receiver IP is set.")
+                conn.close()
+                continue
             try:
                 self._handle(conn, addr)
             except Exception as exc:
                 print(f"[proxy] error handling {addr}: {exc}")
             finally:
                 conn.close()
+                with self._lock:
+                    self._active -= 1
 
     def _handle(self, conn: socket.socket, addr) -> None:
         # Where was this connection really headed? After an iptables REDIRECT the
@@ -218,6 +258,14 @@ class MitmProxy:
             print("[proxy] re-encrypted substitute with the same key")
 
         # (4) relay to the real receiver on its real port (unless the channel is cut)
+        if out_wire is not None and self._would_loop(rhost, rport):
+            # Relaying here would connect back to our own listener -> infinite loop
+            # (this happens when the receiver IP is not configured and defaults to
+            # localhost). Refuse, and tell the operator exactly what to fix.
+            print(f"[proxy] LOOP GUARD: refusing to relay to self ({rhost}:{rport}). "
+                  f"Set the RECEIVER's real IP in Phase 1 (it is not configured).")
+            out_wire = None
+            forwarded_audio = b""
         if out_wire is not None:
             try:
                 with socket.create_connection((rhost, rport), timeout=10) as fwd:
