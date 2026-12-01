@@ -704,14 +704,20 @@ with tab4:
         key = chosen.key
         cipher = getattr(chosen, "cipher", crypto_core.CIPHER_AES)
         term_block(f"re-using stolen {crypto_core.CIPHER_NAMES.get(cipher)} key", key.hex())
-        src = st.radio("Replacement source", ["Cloned voice (Phase 3)", "Record my own", "Upload a WAV"],
-                       horizontal=True)
+        st.markdown("**What do you want to send to the receiver?**")
+        src = st.radio("Message to inject", [
+            "🎭 The cloned voice from Phase ③ (sounds like the sender)",
+            "🎤 My own recording — send it RAW, without cloning",
+            "📁 Upload a WAV — send it RAW"], horizontal=False)
         replacement = None
-        if src == "Cloned voice (Phase 3)":
+        if src.startswith("🎭"):
             replacement = st.session_state.get("clone_audio")
             if replacement is None:
-                st.info("No clone yet — make one in Phase 3 or choose another source.")
-        elif src == "Record my own":
+                st.info("No clone yet — make one in **Phase ③** (type text or record & "
+                        "convert), or pick one of the raw options below.")
+        elif src.startswith("🎤"):
+            st.caption("Sent exactly as recorded — your voice, not the sender's "
+                       "(recording needs http://localhost:8501).")
             replacement = audio_bytes_from(st.audio_input("Record the message to inject"))
         else:
             replacement = audio_bytes_from(st.file_uploader("Upload a WAV", type=["wav"]))

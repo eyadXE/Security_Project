@@ -1,0 +1,15 @@
+
+find references about the Cryptography techniquest we used and mention them
+Choice your References:
+Related Article(s) [1 Mark]
+
+
+Cryptography Models
+based on the above related article(s) [2 Marks]
+
+make power point
+Power point (5 – 10 Slides) / 2
+Article/Documentation:
+(IEEE Conferences Format)
+
+you will find template fill it with what we did

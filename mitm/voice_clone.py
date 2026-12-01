@@ -273,8 +273,17 @@ def tts_available() -> bool:
         return False
 
 
+# Voice-conversion models to try, in order. FreeVC's download manifest is broken
+# in some coqui-tts builds, so we fall through to OpenVoice / kNN-VC.
+_VC_CANDIDATES = [
+    "voice_conversion_models/multilingual/multi-dataset/openvoice_v2",
+    "voice_conversion_models/multilingual/vctk/freevc24",
+    "voice_conversion_models/multilingual/multi-dataset/knnvc",
+]
+
+
 def _get_vc_model(force_cpu: bool = False):
-    """Load the FreeVC voice-conversion model once and cache it."""
+    """Load a voice-conversion model once and cache it (first that works)."""
     global _vc_model
     if _vc_model is not None:
         return _vc_model
@@ -283,11 +292,17 @@ def _get_vc_model(force_cpu: bool = False):
     _prepare_torch(torch)
     from TTS.api import TTS
     device = _pick_device(torch, force_cpu)
-    print(f"[voice_clone] loading FreeVC voice-conversion on {device} "
-          f"(first run downloads the model)…")
-    _vc_model = TTS(model_name=_VC_MODEL_NAME).to(device)
-    print("[voice_clone] voice-conversion model ready")
-    return _vc_model
+    errors = []
+    for name in _VC_CANDIDATES:
+        try:
+            print(f"[voice_clone] loading voice-conversion '{name}' on {device}…")
+            _vc_model = TTS(model_name=name).to(device)
+            print(f"[voice_clone] voice-conversion ready ({name})")
+            return _vc_model
+        except Exception as exc:  # noqa: BLE001
+            print(f"[voice_clone] {name} unavailable: {exc}")
+            errors.append(f"{name}: {exc}")
+    raise RuntimeError("no voice-conversion model could be loaded — " + " | ".join(errors))
 
 
 def convert_voice(source_wav: bytes, target_ref_wav: bytes) -> bytes:
