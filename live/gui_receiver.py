@@ -3,9 +3,16 @@
 
 Run:  streamlit run gui_receiver.py
 """
+import os
+import sys
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+for _p in (_HERE, _ROOT):          # live/ (siblings) + repo root (crypto_core)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import streamlit as st
 
-import crypto_core  # noqa: F401 (ensures project path is set via stream_proto import below)
 from live_engine import ReceiverEngine, SD_OK, SD_ERR
 from gui_common import inject_css, level_bar, pill
 

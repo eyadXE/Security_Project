@@ -4,9 +4,15 @@
 Run:  streamlit run gui_mitm.py
 """
 import os
+import sys
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+for _p in (_HERE, _ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import streamlit as st
 
-import crypto_core  # noqa: F401
 from live_engine import MitmEngine, SD_OK, SD_ERR
 from gui_common import inject_css, level_bar, pill
 
