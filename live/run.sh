@@ -8,9 +8,14 @@ case "$role" in
   mitm)     app=gui_mitm.py ;;
   *) echo "usage: ./run.sh sender|receiver|mitm [port]"; exit 1 ;;
 esac
-# System python3 (NOT a venv) so sounddevice/numpy/soundfile from ~/.local are visible.
-unset VIRTUAL_ENV
-PY=/usr/bin/python3; command -v "$PY" >/dev/null 2>&1 || PY=python3
-$PY -m pip install --user --break-system-packages --quiet -r requirements.txt 2>/dev/null || true
+
 echo "Opening the $role GUI at http://localhost:$port ..."
-exec $PY -m streamlit run "$app" --server.port "$port"
+# Prefer uv (the live deps are in the uv project); fall back to system python3.
+if command -v uv >/dev/null 2>&1; then
+  exec uv run streamlit run "$app" --server.port "$port"
+else
+  unset VIRTUAL_ENV
+  PY=/usr/bin/python3; command -v "$PY" >/dev/null 2>&1 || PY=python3
+  $PY -m pip install --user --break-system-packages --quiet -r requirements.txt 2>/dev/null || true
+  exec $PY -m streamlit run "$app" --server.port "$port"
+fi
