@@ -37,6 +37,30 @@ def _rms_level(pcm_bytes):
     return max(0.0, min(1.0, rms * 4.0))
 
 
+def _make_server(port, retries=8, delay=0.5):
+    """Bind a listening socket, retrying briefly so a just-released port (or a
+    previous session still shutting down) doesn't cause 'Address already in use'."""
+    last = None
+    for _ in range(retries):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except (AttributeError, OSError):
+            pass
+        try:
+            srv.bind(("0.0.0.0", port)); srv.listen(1); srv.settimeout(1.0)
+            return srv
+        except OSError as exc:
+            last = exc
+            try:
+                srv.close()
+            except Exception:
+                pass
+            time.sleep(delay)
+    raise last
+
+
 class _Base:
     def __init__(self):
         self.running = False
@@ -44,6 +68,7 @@ class _Base:
         self.state = "idle"
         self.error = ""
         self._thread = None
+        self._srv = None
 
     def start(self):
         if self.running:
@@ -55,6 +80,13 @@ class _Base:
 
     def stop(self):
         self.running = False
+        srv = self._srv            # unblock accept() and free the port immediately
+        if srv is not None:
+            try:
+                srv.close()
+            except Exception:
+                pass
+            self._srv = None
 
     def _run(self):
         raise NotImplementedError
@@ -143,9 +175,7 @@ class ReceiverEngine(_Base, _PlaybackMixin):
 
     def _run(self):
         try:
-            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            srv.bind(("0.0.0.0", self.port)); srv.listen(1); srv.settimeout(1.0)
+            srv = self._srv = _make_server(self.port)
             self.state = "waiting for sender"
             conn = None
             while self.running and conn is None:
@@ -153,6 +183,8 @@ class ReceiverEngine(_Base, _PlaybackMixin):
                     conn, addr = srv.accept()
                 except socket.timeout:
                     continue
+                except OSError:
+                    break           # socket closed by stop()
             if conn is None:
                 return
             hs = sp.read_handshake(conn)
@@ -176,10 +208,16 @@ class ReceiverEngine(_Base, _PlaybackMixin):
                 else:
                     pcm = ct
                 self._play(pcm)
-            out.stop(); out.close(); conn.close(); srv.close()
+            out.stop(); out.close(); conn.close()
         except Exception as exc:
             self.error = str(exc)
         finally:
+            if self._srv is not None:
+                try:
+                    self._srv.close()
+                except Exception:
+                    pass
+                self._srv = None
             self.state = "stopped"; self.running = False; self.level = 0.0
 
 
@@ -209,9 +247,7 @@ class MitmEngine(_Base, _PlaybackMixin):
                     self.load_clone(self.clone_path)
                 except Exception as exc:
                     self.error = f"clone load: {exc}"
-            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            srv.bind(("0.0.0.0", self.listen)); srv.listen(1); srv.settimeout(1.0)
+            srv = self._srv = _make_server(self.listen)
             self.state = "waiting for sender stream"
             conn = None
             while self.running and conn is None:
@@ -219,6 +255,8 @@ class MitmEngine(_Base, _PlaybackMixin):
                     conn, addr = srv.accept()
                 except socket.timeout:
                     continue
+                except OSError:
+                    break           # socket closed by stop()
             if conn is None:
                 return
             hs = sp.read_handshake(conn)
@@ -268,10 +306,16 @@ class MitmEngine(_Base, _PlaybackMixin):
                         sp.send_raw_frame(fwd, nonce, tag, ct)
                     except Exception as exc:
                         self.error = f"relay: {exc}"
-            out.stop(); out.close(); conn.close(); srv.close()
+            out.stop(); out.close(); conn.close()
             if fwd is not None:
                 sp.end_stream(fwd); fwd.close()
         except Exception as exc:
             self.error = str(exc)
         finally:
+            if self._srv is not None:
+                try:
+                    self._srv.close()
+                except Exception:
+                    pass
+                self._srv = None
             self.state = "stopped"; self.running = False; self.level = 0.0

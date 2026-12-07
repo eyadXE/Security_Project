@@ -179,8 +179,10 @@ def load_wordlist():
 # the live engine (one shared background instance)
 # ---------------------------------------------------------------------------
 @st.cache_resource
-def get_engine(receiver_ip, listen, recv_port):
-    return MitmEngine(receiver_ip, listen, recv_port)
+def get_engine():
+    """One shared MITM engine for the whole session (never keyed on the mutable
+    target/port, so changing the receiver never spawns a second port-holder)."""
+    return MitmEngine("127.0.0.1", LISTEN_PORT, LISTEN_PORT)
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +205,11 @@ if not SD_OK:
 receiver_ip = st.session_state.get("recv_ip", "127.0.0.1")
 listen_port = int(st.session_state.get("listen_port", LISTEN_PORT))
 recv_port = int(st.session_state.get("recv_port", LISTEN_PORT))
-eng = get_engine(receiver_ip, listen_port, recv_port)
+eng = get_engine()
+eng.receiver_ip = receiver_ip        # push current targets onto the shared engine
+eng.receiver_port = recv_port
+if not eng.running:                  # listen port only applies at bind time
+    eng.listen = listen_port
 
 # progress strip
 done = lambda b: "✅" if b else "⬜"
@@ -485,9 +491,7 @@ with tab2:
 
     @st.fragment(run_every=0.25)
     def decrypt_view():
-        e = get_engine(st.session_state.get("recv_ip", receiver_ip),
-                       int(st.session_state.get("listen_port", listen_port)),
-                       int(st.session_state.get("recv_port", recv_port)))
+        e = get_engine()
         if e.active:
             pill("🗣️ ACTIVE — streaming the CLONE (see Phase ④)", "#ff5a5a", "#ffffff")
         elif e.running and e.stolen_key:
@@ -601,9 +605,7 @@ with tab4:
 
     @st.fragment(run_every=0.25)
     def attack_view():
-        e = get_engine(st.session_state.get("recv_ip", receiver_ip),
-                       int(st.session_state.get("listen_port", listen_port)),
-                       int(st.session_state.get("recv_port", recv_port)))
+        e = get_engine()
         if not e.running:
             pill("engine idle — start it in Phase ②", "#6b7785", "#ffffff")
         elif e.active:
