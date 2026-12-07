@@ -1,0 +1,207 @@
+"""
+Integration tests for the LIVE man-in-the-middle engine (live/live_engine.py).
+
+These run the real MITM over loopback TCP sockets — a real sender socket streams
+encrypted frames into the MITM, which relays onward to a real receiver socket —
+and assert the three things the attack must do:
+
+  1. steal the key from the clear handshake,
+  2. PASSIVE: relay the genuine audio unchanged to the receiver,
+  3. ACTIVE: inject the cloned voice and suppress the real one.
+
+Audio hardware is irrelevant here: the engine's local playback is best-effort,
+so these pass on a box with no sound device (as CI / the dev box has none).
+"""
+import os
+import socket
+import sys
+import threading
+import time
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+LIVE = os.path.join(ROOT, "live")
+for p in (ROOT, LIVE):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+pytest.importorskip("numpy")
+import crypto_core                      # noqa: E402
+import stream_proto as sp              # noqa: E402
+import live_engine                     # noqa: E402
+from live_engine import MitmEngine     # noqa: E402
+
+BLOCK_BYTES = sp.BLOCK * 2 * sp.CHANNELS   # bytes in one int16 mono frame
+
+
+# --- helpers ---------------------------------------------------------------
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def _wait(pred, timeout=5.0, step=0.02):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(step)
+    return pred()
+
+
+class FakeReceiver:
+    """A real TCP receiver that reads the handshake + frames and decrypts them."""
+
+    def __init__(self, port):
+        self.port = port
+        self.frames = []        # decrypted PCM frames, in order
+        self.key = None
+        self.cipher = None
+        self.running = True
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", port))
+        self._srv.listen(1)
+        self._srv.settimeout(5.0)
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+
+    def _run(self):
+        try:
+            conn, _ = self._srv.accept()
+        except Exception:
+            return
+        hs = sp.read_handshake(conn)
+        if not hs:
+            conn.close()
+            return
+        self.key, self.cipher = hs["key"], hs["cipher"]
+        while self.running:
+            fr = sp.read_frame(conn)
+            if fr is None:
+                break
+            nonce, tag, ct = fr
+            try:
+                self.frames.append(sp.decrypt_frame(self.key, nonce, tag, ct, self.cipher))
+            except Exception:
+                self.frames.append(ct)
+        conn.close()
+
+    def stop(self):
+        self.running = False
+        try:
+            self._srv.close()
+        except Exception:
+            pass
+
+
+def _open_sender(host, port, key, cipher):
+    s = socket.create_connection((host, port), timeout=5)
+    sp.send_handshake(s, key, cipher)
+    return s
+
+
+# --- tests -----------------------------------------------------------------
+def test_mitm_steals_key_and_relays_real_voice_passively():
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        frames = [bytes([i]) * BLOCK_BYTES for i in range(1, 6)]   # 5 distinct frames
+
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        # MITM should connect onward and steal the key
+        assert _wait(lambda: eng.stolen_key == key.hex(), 3), eng.error
+        assert eng.cipher_name == "AES-256-GCM"
+        assert _wait(lambda: eng.relay_ok, 3), f"relay never established: {eng.error}"
+
+        for f in frames:
+            sp.send_frame(s, key, f, crypto_core.CIPHER_AES)
+        assert _wait(lambda: len(recv.frames) >= len(frames), 5), \
+            f"receiver got {len(recv.frames)}/{len(frames)} frames"
+        s.close()
+
+        # the receiver decrypted EXACTLY the sender's audio (passive = unchanged)
+        assert recv.frames[:len(frames)] == frames
+        assert eng.frames_seen >= len(frames)
+    finally:
+        eng.stop()
+        recv.stop()
+
+
+def test_mitm_active_injects_clone_and_suppresses_real_voice():
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    try:
+        clone_pcm = b"\x7f\x10" * sp.BLOCK          # one distinctive frame of PCM
+        eng._clone_frames = sp.pcm_to_frames(clone_pcm)
+        eng.active = True
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        real_frame = b"\xAA" * BLOCK_BYTES
+
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.relay_ok, 3), eng.error
+        for _ in range(3):
+            sp.send_frame(s, key, real_frame, crypto_core.CIPHER_AES)
+
+        # the clone streamer should push clone frames to the receiver
+        assert _wait(lambda: len(recv.frames) >= 2, 4), "no injected frames reached receiver"
+        s.close()
+
+        # every frame the receiver got is the CLONE, never the real voice
+        assert all(f == eng._clone_frames[0] for f in recv.frames), \
+            "receiver heard something other than the clone"
+        assert real_frame not in recv.frames, "the real voice leaked through in active mode"
+    finally:
+        eng.stop()
+        recv.stop()
+
+
+def test_mitm_without_handshake_reports_error_not_crash():
+    """A bare TCP connection (no LIVE handshake) must be handled gracefully."""
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3)
+        junk = socket.create_connection(("127.0.0.1", lport), timeout=5)
+        junk.sendall(b"GET / HTTP/1.0\r\n\r\n")   # not a LIVE handshake
+        time.sleep(0.5)
+        junk.close()
+        # engine must not have stolen a (bogus) key and must still be alive/stoppable
+        assert eng.stolen_key == ""
+    finally:
+        eng.stop()
+        recv.stop()
+
+
+def test_original_dst_none_on_direct_connection_and_own_ips():
+    """SO_ORIGINAL_DST returns None for a non-redirected socket (falls back to the
+    configured receiver), and our own-IP guard includes loopback."""
+    assert "127.0.0.1" in live_engine._own_ips()
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0)); srv.listen(1)
+    port = srv.getsockname()[1]
+    c = socket.create_connection(("127.0.0.1", port), timeout=2)
+    conn, _ = srv.accept()
+    try:
+        # on a normal (non-REDIRECTed) connection this is either None or our own
+        # address — either way the engine keeps the configured receiver.
+        od = live_engine._original_dst(conn)
+        assert od is None or od[0] in live_engine._own_ips()
+    finally:
+        c.close(); conn.close(); srv.close()

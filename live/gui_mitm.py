@@ -165,6 +165,24 @@ def scan_lan(timeout=3):
                   key=lambda e: tuple(int(x) for x in e["ip"].split(".")))
 
 
+def ip_forward_state():
+    try:
+        with open("/proc/sys/net/ipv4/ip_forward") as f:
+            return f.read().strip()
+    except Exception:
+        return "?"
+
+
+def redirect_rules():
+    """Best-effort: list any nat PREROUTING REDIRECT rules (may need sudo to read)."""
+    try:
+        out = subprocess.run(["iptables", "-t", "nat", "-S", "PREROUTING"],
+                             capture_output=True, text=True, timeout=5).stdout
+        return [ln for ln in out.splitlines() if "REDIRECT" in ln]
+    except Exception:
+        return []
+
+
 def load_wordlist():
     """Passwords in EXACT file order — line N is the Nth password the attack tries.
     No reordering, no auto-appended entries: what you put on line 5 is attempt #5."""
@@ -509,9 +527,46 @@ with tab2:
                         f"{e.stolen_key}</div>", unsafe_allow_html=True)
         st.caption(f"State: **{e.state}**"
                    + (f" · sender `{e.sender_ip}` · {e.cipher_name}" if e.sender_ip else "")
+                   + (f" · frames: {e.frames_seen}" if e.running else "")
+                   + (f" · relay→ `{e.relay_target}` {'✅' if e.relay_ok else '…'}"
+                      if e.relay_target else "")
+                   + ("" if e.audio_ok else " · (no local speaker — intercept still works)")
                    + (f" · ⚠️ {e.error}" if e.error else ""))
 
     decrypt_view()
+
+    with st.expander("🩺 Diagnostics — “the MITM catches nothing”, read this"):
+        st.markdown("The engine itself is tested end-to-end (`tests/test_live_mitm.py`), so "
+                    "if nothing arrives the cause is almost always the **network path**. "
+                    "Check these in order:")
+        c = st.columns(2)
+        with c[0]:
+            st.markdown(f"**1. Is the listener up?**  \nengine state: `{eng.state}` on port "
+                        f"`{eng.listen}` {'✅' if eng.running else '— press ▶ Start'}")
+            ipf = ip_forward_state()
+            st.markdown(f"**2. IP forwarding on?**  \n`net.ipv4.ip_forward = {ipf}` "
+                        f"{'✅' if ipf == '1' else '❌ run the Phase ① §C commands'}")
+        with c[1]:
+            rules = redirect_rules()
+            st.markdown("**3. REDIRECT rule present?**")
+            if rules:
+                st.code("\n".join(rules), language="bash")
+            else:
+                st.markdown("`(none found — run the Phase ① §C iptables command, or it needs "
+                            "sudo to read)`")
+        st.markdown(
+            "**4. Most common reasons it stays empty:**\n"
+            "- The sender is pointing at the **wrong IP/port**. In ARP mode it must target "
+            f"the **receiver's real IP** on port **{eng.listen}**; in Direct mode it must "
+            "target **this attacker's IP**.\n"
+            "- `arp.spoof.internal true` was **not** set → bettercap only spoofed the gateway, "
+            "so sender↔receiver traffic never detours through you.\n"
+            "- The Wi-Fi/router has **client isolation** (all phone hotspots do) → ARP spoofing "
+            "captures nothing. Use **Direct mode** (Phase ①) to prove the attack.\n"
+            "- A stale MITM process still holds the port — `pkill -f gui_mitm` once, then Start.")
+        st.info("✅ **Guaranteed check:** switch Phase ① to **Direct**, set the sender's "
+                f"Receiver IP to THIS machine and port **{eng.listen}**. If it catches in "
+                "Direct mode but not in ARP mode, the problem is ARP/the Wi-Fi, not the code.")
 
 # ---------------------------------------------------------------------------
 # PHASE 3 — CLONE THE VOICE
