@@ -1,0 +1,5 @@
+# Live voice-streaming tools (native audio). On Linux also: sudo apt install -y libportaudio2
+sounddevice
+numpy
+soundfile
+pycryptodome
