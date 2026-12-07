@@ -92,6 +92,11 @@ class SenderEngine(_Base):
                 while self.running:
                     time.sleep(0.1)
             sp.end_stream(sock); sock.close()
+        except ConnectionRefusedError:
+            self.error = (f"nothing is listening at {self.target}:{self.port} — "
+                          f"start the Receiver (or MITM) FIRST, then the sender")
+        except (socket.timeout, OSError) as exc:
+            self.error = f"could not reach {self.target}:{self.port} ({exc})"
         except Exception as exc:
             self.error = str(exc)
         finally:

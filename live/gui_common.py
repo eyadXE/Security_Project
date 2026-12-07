@@ -3,15 +3,17 @@ import streamlit as st
 
 
 def inject_css():
+    # Note: we do NOT override the page background/text colour — that respects
+    # the user's Streamlit theme so text is always readable. We only style the
+    # self-contained components (level bar, pills, mono box).
     st.markdown("""
       <style>
-      .stApp {background:#0b0f14;}
       .lvl-wrap{background:#121821;border:1px solid #1f2a36;border-radius:10px;
                 height:34px;overflow:hidden;position:relative;}
       .lvl-bar{height:100%;transition:width .12s linear;}
       .pill{display:inline-block;padding:6px 14px;border-radius:20px;font-weight:700;
             font-family:monospace;font-size:14px;}
-      .mono{font-family:'DejaVu Sans Mono',monospace;color:#9fb3c8;font-size:12px;
+      .mono{font-family:'DejaVu Sans Mono',monospace;color:#cfe3ff;font-size:12px;
             word-break:break-all;background:#0b0f14;border:1px solid #1f2a36;
             border-radius:8px;padding:8px 10px;}
       </style>""", unsafe_allow_html=True)

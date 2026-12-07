@@ -42,6 +42,9 @@ def get_engine(t, p, c):
 
 eng = get_engine(target, int(port), cipher)
 
+st.info("⚠️ **Start the Receiver (or the MITM) first** — the sender connects to it. "
+        "If you see *connection refused*, the listener isn't running yet.")
+
 c1, c2 = st.columns(2)
 if c1.button("▶ Start speaking", type="primary", use_container_width=True):
     eng.start()
