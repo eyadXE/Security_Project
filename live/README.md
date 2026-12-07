@@ -1,82 +1,78 @@
-# Live voice MITM (real-time streaming)
+# Live voice MITM — real-time streaming (with GUI)
 
-This is the **live** version of the attack: the sender streams the microphone
+The **live** version of the attack: the sender streams the microphone
 continuously, the audio is **encrypted** so it sounds like **noise** until the
-receiver "decrypts the channel", and the man-in-the-middle can listen in and
+receiver "decrypts the channel", and the man-in-the-middle can eavesdrop and
 inject a **pre-made cloned voice** in real time.
 
-These are **native terminal apps** (not the browser dashboard) because real-time
-microphone streaming needs direct audio access.
+Each role has a **GUI** (Streamlit). The audio itself (mic/speaker) is native, so
+the browser is just the control panel + live meter. There are also terminal
+versions (`live_sender.py` / `live_receiver.py` / `live_mitm.py`) if you prefer.
 
 ## Setup (each laptop, one time)
 ```bash
 # Linux:
 sudo apt install -y libportaudio2
-python3 -m pip install --user --break-system-packages sounddevice numpy soundfile pycryptodome
+python3 -m pip install --user --break-system-packages -r requirements.txt
 # Windows (PowerShell):
-pip install sounddevice numpy soundfile pycryptodome
+pip install -r requirements.txt
 ```
-Copy the whole `live/` folder **plus** the project's `crypto_core.py` (one level up)
-to each machine — the scripts import `crypto_core` from the parent folder.
+Copy the whole `live/` folder **and** the project's `crypto_core.py` (one level up)
+to each machine.
+
+> ⚠️ Run with the **system Python**, not a venv — the audio libraries live in your
+> user site. `run.sh` / `run.bat` handle that for you.
 
 ---
 
-## A. Normal call (no attacker) — shows "noise until you decrypt"
-**Receiver:**
-```bash
-python3 live_receiver.py --port 12348
-```
-**Sender:**
-```bash
-python3 live_sender.py --to <RECEIVER_IP> --port 12348
-```
-Speak. The receiver first plays **static (the raw ciphertext)**. Press **ENTER**
-on the receiver to **decrypt the channel** → you now hear the clear voice. Press
-ENTER again to toggle back to noise.
+## Run the GUIs
 
-*(Add `--cipher des` on the sender to stream with the weak cipher instead.)*
+| Laptop | Command | Opens |
+|---|---|---|
+| **Receiver** | `./run.sh receiver` (or `run.bat receiver`) | http://localhost:8601 |
+| **Sender** | `./run.sh sender` | http://localhost:8601 |
+| **MITM** | `./run.sh mitm` | http://localhost:8601 |
 
----
+(Each opens its own browser tab on its own laptop. Open them at **localhost** so
+the mic is allowed.)
 
-## B. With the man-in-the-middle
-Put the MITM in the path (either real **ARP spoofing** as in the dashboard, with
-the sender streaming to the receiver's IP on port 12348; **or** simply point the
-sender at the MITM's IP). Then:
+### A. Normal call (no attacker)
+1. **Receiver GUI** → set the port (12348) → **▶ Start listening**. You'll see a red
+   **"🔒 ENCRYPTED — this is NOISE"** bar.
+2. **Sender GUI** → Receiver IP = the receiver's IP, port 12348 → **▶ Start speaking**.
+3. On the receiver, click **🔓 Decrypted** → the static turns into clear voice. Toggle
+   back and forth to show encryption at work.
 
-**Receiver** (as above):
-```bash
-python3 live_receiver.py --port 12348
-```
-**MITM** (this attacker laptop):
-```bash
-python3 live_mitm.py --receiver <RECEIVER_IP> --listen 12348 --receiver-port 12348 \
-                     --clone cloned.wav
-```
-**Sender:**
-```bash
-python3 live_sender.py --to <RECEIVER_IP or MITM_IP> --port 12348
-```
+### B. With the man-in-the-middle
+1. Put the MITM in the path — real **ARP spoofing** (sender streams to the
+   receiver's IP; the dashboard's §C commands redirect it to you), **or** simply set
+   the sender's target to the **MITM's IP**.
+2. **MITM GUI** → Real receiver IP, listen port 12348, receiver port 12348 →
+   **upload the cloned WAV** (made in the dashboard ③ Clone) → **▶ Start intercepting**.
+3. **Sender** starts speaking; **Receiver** is listening.
+4. On the MITM:
+   - **🔓 Eavesdrop** — you hear the sender too (noise → clear; you stole the key).
+   - **😈 Active attack** — stops relaying the real voice and streams the **clone**
+     to the receiver, re-encrypted with the stolen key. The receiver (decrypting)
+     now hears the fabricated message, live.
 
-At the MITM, press (letter then **ENTER**):
-- **`d`** — toggle eavesdrop: the MITM also hears **noise → clear voice** (it stole
-  the key from the handshake).
-- **`a`** — toggle the **active attack**: it stops relaying the real voice and
-  streams the **pre-made clone** to the receiver instead, re-encrypted with the
-  stolen key. The receiver (once decrypting) hears the fabricated message live.
-
-### The cloned voice must be made *before* the attack
-Generate it once in the dashboard — **③ Clone voice** (type text → sender's voice,
-or record → convert) — download/save the result as `cloned.wav`, and pass it with
-`--clone cloned.wav`. Because the model ran beforehand, the fake voice streams out
-instantly with no delay.
+### The clone is made *before* the attack
+Generate it once in the main dashboard — **③ Clone voice** (type text → sender's
+voice, or record → convert) — save the WAV, and upload it in the MITM GUI. Because
+the model ran beforehand, the fake voice streams out instantly.
 
 ---
 
-## What this demonstrates
+## What it demonstrates
 - **Encryption = noise:** ciphertext played as audio is unintelligible; only the
-  key turns it into speech. Confidentiality is visible (audible) and real.
-- **Key in the clear = total break:** the MITM reads the key from the handshake,
-  so it hears everything (passive) and can forge a live stream (active).
-- **No authenticity:** the receiver cannot tell the sender's real voice from the
-  attacker's cloned stream — both decrypt cleanly. The fix is sender
-  authentication (digital signatures), as in the written report.
+  key makes it speech. Confidentiality is audible and real.
+- **Key in the clear = total break:** the MITM reads the key from the handshake, so
+  it hears everything (passive) and forges a live stream (active).
+- **No authenticity:** the receiver can't tell the real voice from the cloned
+  stream — both decrypt cleanly. Fix: sender authentication (digital signatures).
+
+## Files
+- `gui_sender.py` / `gui_receiver.py` / `gui_mitm.py` — the GUIs.
+- `live_engine.py` — threaded audio-streaming engines behind the GUIs.
+- `stream_proto.py` — handshake + per-frame framing/crypto + WAV→PCM helpers.
+- `live_sender.py` / `live_receiver.py` / `live_mitm.py` — terminal equivalents.
