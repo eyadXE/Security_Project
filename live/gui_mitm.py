@@ -640,6 +640,11 @@ with tab2:
         else:
             st.warning("No voice loaded yet — record or load one, or the receiver just hears "
                        "silence (the channel is cut).")
+        if not eng.running:
+            st.info("▶ This only takes effect once you press **Start intercepting** above "
+                    "**and** the sender's stream actually reaches this app (watch for a "
+                    "**sender IP + stolen key** in the status). No stream reaching us = "
+                    "nothing to cut.")
 
     st.divider()
 
@@ -670,6 +675,35 @@ with tab2:
                    + (f" · ⚠️ {e.error}" if e.error else ""))
 
     decrypt_view()
+
+    st.markdown("**No stolen key / active won't cut?** Both mean the stream isn't reaching this "
+                "app. First prove the app itself is fine, then it's purely a network issue:")
+    if st.button("🧪 Prove interception + cut + inject work (loopback self-test)",
+                 key="live_selftest"):
+        with st.spinner("running a real sender→MITM→receiver test on THIS machine…"):
+            cmd = ["uv", "run", "pytest", "-q", "tests/test_live_mitm.py"]
+            try:
+                p = subprocess.run(cmd, cwd=_ROOT, capture_output=True, text=True, timeout=150)
+            except FileNotFoundError:
+                p = subprocess.run([sys.executable, "-m", "pytest", "-q",
+                                    "tests/test_live_mitm.py"],
+                                   cwd=_ROOT, capture_output=True, text=True, timeout=150)
+            st.session_state["selftest_out"] = (p.stdout or "") + (p.stderr or "")
+            st.session_state["selftest_rc"] = p.returncode
+    if "selftest_out" in st.session_state:
+        if st.session_state["selftest_rc"] == 0:
+            st.success("✅ On this machine the MITM **steals the key, relays in passive, and "
+                       "CUTS + injects in active** — all pass. So if your live run catches "
+                       "nothing or won't cut, the sender's stream is **not reaching this app**. "
+                       "That's the network: use **🎯 Direct mode** (sender → THIS machine's IP), "
+                       "or in ARP mode make sure REDIRECT is loaded + `conntrack -F` + the "
+                       "sender opened a fresh connection. Watch the status above — until it "
+                       "shows a **sender IP and a stolen key**, nothing is arriving to cut.")
+        else:
+            st.error(f"self-test FAILED (rc={st.session_state['selftest_rc']}) — this would be "
+                     f"an app bug; paste the output below to me.")
+        st.code("\n".join(st.session_state["selftest_out"].strip().splitlines()[-15:]),
+                language="text")
 
     with st.expander("🩺 Diagnostics — “the MITM catches nothing”, read this"):
         st.markdown("The engine itself is tested end-to-end (`tests/test_live_mitm.py`), so "
