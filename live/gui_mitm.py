@@ -246,9 +246,9 @@ st.markdown(
     f"  &nbsp;&nbsp;|&nbsp;&nbsp; engine: **{eng.state}**"
     + (f" · stolen key `{eng.stolen_key[:16]}…`" if eng.stolen_key else ""))
 
-tab0, tab1, tab2, tab3, tab4 = st.tabs(
+tab0, tab1, tab2, tab3, tab4, tab5 = st.tabs(
     ["⓪ Network access", "① Get in the middle", "② Decrypt the channel",
-     "③ Clone the voice", "④ Active / passive attack"])
+     "③ Clone the voice", "④ Active / passive attack", "⑤ Tests"])
 
 # ---------------------------------------------------------------------------
 # PHASE 0 — ACCESS
@@ -708,3 +708,74 @@ with tab4:
             "sent it, so the forged stream is accepted. **Fix:** per-sender RSA/ECDSA identity "
             "keys — the sender signs each frame, the receiver verifies. A stolen AES key "
             "cannot forge a signature, so this active attack would be detected and dropped.")
+
+# ---------------------------------------------------------------------------
+# PHASE 5 — TESTS (unit + integration, for the rubric)
+# ---------------------------------------------------------------------------
+with tab5:
+    st.subheader("Phase 5 — unit & integration tests")
+    st.markdown(
+        "The rubric asks for **unit tests** (each function verified in isolation) and "
+        "**integration tests** (the pieces working together over a real socket). These "
+        "cover the *live* system; click **Run** to execute them right now.")
+
+    TESTS = [
+        ("tests/test_crypto_core.py", "UNIT",
+         "The ciphers the live frames use: AES-256 & DES encrypt→decrypt round-trips, "
+         "wrong-key rejection, tamper/tag detection, nonce uniqueness, DES key size."),
+        ("tests/test_stream_proto.py", "UNIT",
+         "The LIVE wire protocol in isolation (over an in-memory socketpair): the "
+         "handshake carries key/cipher/rate, per-frame encrypt→decrypt restores the PCM, "
+         "the passive relay re-encodes byte-for-byte, and WAV→PCM→frames for the clone."),
+        ("tests/test_live_mitm.py", "INTEGRATION",
+         "A real sender→MITM→receiver over TCP: the MITM steals the key from the "
+         "handshake; PASSIVE relays the exact audio unchanged; ACTIVE injects the cloned "
+         "voice and suppresses the real one; junk connections are handled gracefully."),
+    ]
+
+    test_files = [rel for rel, _, _ in TESTS]
+    if st.button("▶ Run the live-system tests", type="primary", key="live_run_tests"):
+        with st.spinner("running pytest…"):
+            try:
+                p = subprocess.run(["uv", "run", "pytest", "-v", *test_files],
+                                   cwd=_ROOT, capture_output=True, text=True, timeout=240)
+                st.session_state["live_test_out"] = (p.stdout or "") + (p.stderr or "")
+                st.session_state["live_test_rc"] = p.returncode
+            except FileNotFoundError:
+                # uv not on PATH — fall back to the current interpreter
+                try:
+                    p = subprocess.run([sys.executable, "-m", "pytest", "-v", *test_files],
+                                       cwd=_ROOT, capture_output=True, text=True, timeout=240)
+                    st.session_state["live_test_out"] = (p.stdout or "") + (p.stderr or "")
+                    st.session_state["live_test_rc"] = p.returncode
+                except Exception as exc:  # noqa: BLE001
+                    st.session_state["live_test_out"] = f"could not run pytest: {exc}"
+                    st.session_state["live_test_rc"] = -1
+            except Exception as exc:  # noqa: BLE001
+                st.session_state["live_test_out"] = f"could not run pytest: {exc}"
+                st.session_state["live_test_rc"] = -1
+
+    if "live_test_out" in st.session_state:
+        rc = st.session_state.get("live_test_rc", -1)
+        out = st.session_state["live_test_out"]
+        summary = next((ln for ln in reversed(out.splitlines())
+                        if "passed" in ln or "failed" in ln or "error" in ln), "")
+        (st.success if rc == 0 else st.error)(
+            f"✅ all live-system tests passed — {summary.strip(' =')}" if rc == 0
+            else f"pytest exited with code {rc}")
+        tail = "\n".join(out.strip().splitlines()[-30:])
+        term_block("pytest output (tail)", tail)
+        with st.expander("full pytest output"):
+            st.code(out, language="text")
+
+    st.divider()
+    st.markdown("### How each test is written")
+    for rel, kind, desc in TESTS:
+        badge = "🧪 UNIT" if kind == "UNIT" else "🔗 INTEGRATION"
+        with st.expander(f"{badge} — {rel} — {desc}"):
+            path = os.path.join(_ROOT, rel)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    st.code(f.read(), language="python")
+            except FileNotFoundError:
+                st.caption(f"(not found at {path} — run the console from the repo root)")
