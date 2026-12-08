@@ -45,6 +45,7 @@ WORDLIST_PATH = next((p for p in (os.path.join(_ROOT, "wordlist.txt"),
                                   os.path.join(_HERE, "wordlist.txt"))
                       if os.path.exists(p)), os.path.join(_ROOT, "wordlist.txt"))
 CLONE_PATH = os.path.join(_HERE, "_clone.wav")
+EXAMPLE_WAV = os.path.join(_ROOT, "samples", "example_voice.wav")   # built-in clone sample
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +439,59 @@ with tab1:
     st.session_state["listen_port"] = int(lp)
     st.session_state["recv_port"] = int(rp)
 
+    # ---- attack mode is chosen HERE (moved out of Phase ④) -----------------
+    st.markdown("### 🎚️ Attack mode — decide now what you'll do in the middle")
+    amode = st.radio(
+        "Mode",
+        ["🟢 Passive — listen only (the receiver still hears the REAL sender)",
+         "😈 Active — CUT the channel and speak to the receiver in the sender's voice"],
+        index=1 if st.session_state.get("attack_mode") == "active" else 0,
+        key="phase1_attack_mode", label_visibility="collapsed")
+    active_mode = amode.startswith("😈")
+    st.session_state["attack_mode"] = "active" if active_mode else "passive"
+
+    if active_mode:
+        st.markdown("**Load the voice to broadcast as the sender** (this is the WAV that gets "
+                    "streamed to the receiver once you start — the real sender is cut off):")
+        colx = st.columns([3, 2])
+        up1 = colx[0].file_uploader("Upload a WAV to speak as the sender", type=["wav"],
+                                    key="p1_clone_up", label_visibility="collapsed")
+        if colx[1].button("🎙️ Use the example voice", key="p1_example",
+                          use_container_width=True):
+            try:
+                n = eng.load_clone(EXAMPLE_WAV)
+                st.session_state["clone_ready"] = True
+                st.success(f"Example voice loaded — {n} frames (`samples/example_voice.wav`).")
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Could not load the example: {exc}")
+        if up1 is not None:
+            with open(CLONE_PATH, "wb") as f:
+                f.write(up1.getvalue())
+            try:
+                n = eng.load_clone(CLONE_PATH)
+                st.session_state["clone_ready"] = True
+                st.success(f"Loaded {n} frames to broadcast.")
+                st.audio(up1.getvalue(), format="audio/wav")
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Could not load WAV: {exc}")
+        st.caption("Want the attacker's *own words* in the sender's voice? Make it in "
+                   "**③ Clone** (type text → cloned speech, or record → voice-convert) — it "
+                   "loads here automatically, then stream it live.")
+        if eng._clone_frames is None:
+            st.warning("⚠️ No voice loaded yet — upload a WAV or click *Use the example voice* "
+                       "before you start, or the receiver will just hear the cut (silence).")
+        else:
+            st.success(f"🎭 Ready — {len(eng._clone_frames)} frames will be streamed to the "
+                       f"receiver as the sender. The real voice is suppressed.")
+    else:
+        st.caption("Passive: you relay the real voice untouched and eavesdrop in **② Decrypt** "
+                   "(ciphertext noise → clear speech with the stolen key).")
+
+    # push the Phase-① decision onto the engine (active cuts the channel; the clone
+    # streams once one is loaded)
+    eng.active = active_mode
+    st.divider()
+
     if method.startswith("🎯"):
         st.success(f"**Direct intercept — this attacker is at `{my_ip}`.**")
         st.markdown(
@@ -664,46 +718,36 @@ with tab3:
 # PHASE 4 — ACTIVE / PASSIVE ATTACK
 # ---------------------------------------------------------------------------
 with tab4:
-    st.subheader("Phase 4 — choose the attack")
-    st.markdown(
-        "- **Passive** — you relay the sender's real (encrypted) frames to the receiver "
-        "unchanged, while eavesdropping (Phase ②). The receiver hears the genuine voice.\n"
-        "- **Active** — you stop relaying the real stream and inject your **cloned** voice "
-        "instead, encrypted with the *same stolen key*. Its integrity check passes, so the "
-        "receiver believes it is the sender.")
-
-    attack = st.radio("Attack mode", ["🟢 Passive — eavesdrop & relay the real voice",
-                                       "😈 Active — inject the cloned voice live"],
-                      index=1 if eng.active else 0, key="live_attack_mode")
-    want_active = attack.startswith("😈")
-
-    if want_active and eng._clone_frames is None:
-        st.warning("Load a cloned WAV in **Phase ③** first — there is nothing to inject.")
+    st.subheader("Phase 4 — attack status (mode is chosen in ① Get in the middle)")
+    chosen = st.session_state.get("attack_mode", "passive")
+    if chosen == "active":
+        st.markdown(
+            "**Active is selected.** Once intercepting, you stop relaying the real stream and "
+            "inject your **cloned** voice, encrypted with the *same stolen key* — its integrity "
+            "check passes, so the receiver believes it is the sender. The real voice is cut.")
     else:
-        if st.button(("🗣️ Engage active attack (send the clone)" if want_active
-                      else "🟢 Switch to passive (relay the real voice)"),
-                     type="primary" if want_active else "secondary",
-                     use_container_width=True, key="live_attack_go"):
-            eng.active = want_active
-            st.rerun()
-
-    st.divider()
+        st.markdown(
+            "**Passive is selected.** You relay the sender's real frames to the receiver "
+            "unchanged while eavesdropping in **② Decrypt**. The receiver hears the genuine "
+            "voice. Switch to Active in **① Get in the middle** to impersonate the sender.")
 
     @st.fragment(run_every=0.25)
     def attack_view():
         e = get_engine()
         if not e.running:
             pill("engine idle — start it in Phase ②", "#6b7785", "#ffffff")
-        elif e.active:
+        elif e.active and e._clone_frames is not None:
             pill("😈 ACTIVE — the receiver is hearing your CLONE", "#ff5a5a", "#ffffff")
+        elif e.active:
+            pill("😈 ACTIVE — channel CUT (no clone loaded → silence)", "#ffcc33", "#0b0f14")
         else:
             pill("🟢 PASSIVE — the receiver is hearing the real sender", "#39ff14")
         st.write("")
         st.caption(f"State: **{e.state}**"
                    + (f" · forwarding to `{e.receiver_ip}:{e.receiver_port}`")
+                   + (f" · clone: {len(e._clone_frames)} frames" if e._clone_frames else
+                      " · no clone loaded")
                    + (f" · ⚠️ {e.error}" if e.error else ""))
-        if e._clone_frames is None:
-            st.caption("No clone loaded — active attack unavailable until Phase ③ is done.")
 
     attack_view()
 
