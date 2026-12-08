@@ -158,8 +158,21 @@ class SenderEngine(_Base):
         except ConnectionRefusedError:
             self.error = (f"nothing is listening at {self.target}:{self.port} — "
                           f"start the Receiver (or MITM) FIRST, then the sender")
-        except (socket.timeout, OSError) as exc:
-            self.error = f"could not reach {self.target}:{self.port} ({exc})"
+        except OSError as exc:
+            import errno as _errno
+            if exc.errno in (_errno.EHOSTUNREACH, _errno.ENETUNREACH):
+                self.error = (f"no route to {self.target} — this is a NETWORK problem, not the "
+                              f"app. Check both laptops are on the same Wi-Fi and that "
+                              f"{self.target} is the receiver's CURRENT IP (`hostname -I`). If "
+                              f"you were ARP-spoofing, the cache is stale: on this laptop run "
+                              f"`sudo ip neigh flush all`, or toggle Wi-Fi off/on. Confirm with "
+                              f"`ping {self.target}` before retrying.")
+            elif isinstance(exc, socket.timeout) or exc.errno == _errno.ETIMEDOUT:
+                self.error = (f"timed out reaching {self.target}:{self.port} — the MITM may be "
+                              f"spoofing but not forwarding (ip_forward / FORWARD rule), or the "
+                              f"receiver app isn't started.")
+            else:
+                self.error = f"could not reach {self.target}:{self.port} ({exc})"
         except Exception as exc:
             self.error = str(exc)
         finally:
