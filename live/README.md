@@ -57,7 +57,11 @@ the mic is allowed.)
    after the redirect is live so a fresh connection hits it.
 
 The MITM and receiver now keep listening after a stream ends, so restarting the
-sender reconnects without restarting the other apps.
+sender reconnects without restarting the other apps. Changing the sender's
+target/port/cipher stops its previous connection first — one sender stream is
+kept, so the receiver never hears a direct sender and a MITM relay at the same time.
+The MITM laptop is also excluded from the sender/receiver pickers, and the engine
+refuses to relay to its own listen port, so the channel can never loop to itself.
 
 ### ② Passive — listen & decrypt
 - The MITM relays the sender's real stream to the receiver unchanged.
@@ -69,12 +73,12 @@ sender reconnects without restarting the other apps.
 ### ③ Active — clone & inject
 1. Load a clone: the **default sample** (`samples/example_voice.wav`) is loaded
    automatically; you can also upload/record a WAV, or generate one with XTTS.
-2. Press **✂️ Cut the connection** — the real sender is suppressed (the receiver
-   goes silent; it is NOT auto-cut when you merely select Active).
-3. Press **▶️ Start cloned voice** — the clone is streamed to the receiver,
-   re-encrypted with the stolen key. The receiver (decrypting) now hears the
-   fabricated message, live.
-4. Press **⏹ Restore real voice** at any time to resume the genuine stream.
+2. Press **✂️ Cut + stream cloned voice** — one action: the real voice is
+   suppressed and the clone is sent over the **same relay connection** the sender
+   already uses. The sender stays connected and keeps sending; the receiver hears
+   only the clone (never two senders at once).
+3. Press **▶ Start streaming (real voice)** at any time to bring the genuine
+   stream back. The channel is never closed, so the sender does not need to restart.
 
 ### The clone is made *before* the attack
 Generate it once in the main dashboard — **③ Clone voice** (type text → sender's

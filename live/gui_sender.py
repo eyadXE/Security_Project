@@ -5,6 +5,7 @@ Run:  streamlit run gui_sender.py
 """
 import os
 import sys
+import threading
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
 for _p in (_HERE, _ROOT):
@@ -36,11 +37,35 @@ cipher = crypto_core.CIPHER_DES if cipher_label.startswith("DES") else crypto_co
 
 
 @st.cache_resource
+def _engine_slot():
+    """ONE sender engine per process, no matter how many tabs/inputs exist.
+
+    Streamlit caches arguments separately, so the old `get_engine(target, port,
+    cipher)` could leave the previous stream running (invisibly) after the user
+    changed the target — two sender connections, one of them direct to the
+    receiver. Here a config change stops the old engine first.
+    """
+    return {"engine": None, "key": None, "lock": threading.Lock()}
+
+
 def get_engine(t, p, c):
-    return SenderEngine(t, p, c)
+    slot = _engine_slot()
+    key = (t, int(p), c)
+    with slot["lock"]:
+        e = slot["engine"]
+        if e is None or slot["key"] != key:
+            if e is not None:
+                e.stop()
+            e = SenderEngine(t, int(p), c)
+            slot["engine"] = e
+            slot["key"] = key
+        return e
 
 
 eng = get_engine(target, int(port), cipher)
+
+st.caption("One sender connection is kept. Changing the target, port or cipher stops "
+           "the previous stream, so the receiver can never hear two senders at once.")
 
 st.info("⚠️ **Start the Receiver (or the MITM) first** — the sender connects to it. "
         "If you see *connection refused*, the listener isn't running yet.")

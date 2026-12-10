@@ -319,6 +319,65 @@ def test_mitm_accepts_sender_reconnect_after_stop_start():
         recv.stop()
 
 
+def test_mitm_keeps_reading_sender_when_receiver_is_slow(monkeypatch):
+    """A blocked relay socket must never stop the MITM from reading the sender.
+
+    This is the 'when choosing active the sender cannot send' failure: if the
+    forwarding send blocks, the victim's mic callback stalls. The relay thread
+    now owns that send so the read loop keeps consuming frames.
+    """
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    orig_send = sp.send_raw_frame
+
+    def slow_send(sock, *args, **kwargs):
+        time.sleep(2.0)
+        return orig_send(sock, *args, **kwargs)
+
+    monkeypatch.setattr(sp, "send_raw_frame", slow_send)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.relay_ok, 3), eng.error
+
+        for _ in range(6):
+            sp.send_frame(s, key, b"\x44" * BLOCK_BYTES, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.frames_seen >= 6, 1.5), \
+            f"MITM stopped reading while the relay was blocked ({eng.frames_seen} frames)"
+        assert eng.running
+        s.close()
+    finally:
+        eng.stop()
+        recv.stop()
+
+
+def test_mitm_refuses_to_relay_to_its_own_listener():
+    """A receiver left at this MITM's own listen port must not create a loop.
+
+    This was the default before a receiver was picked: the MITM forwarded to
+    itself, accepted its own connection as a second 'sender', and relayed again.
+    """
+    lport = _free_port()
+    eng = MitmEngine("127.0.0.1", lport, lport)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: "own listener" in eng.error.lower(), 3), eng.error
+        assert not eng.relay_ok
+
+        # The sender stays connected and its stream is still read.
+        sp.send_frame(s, key, b"\x55" * BLOCK_BYTES, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.frames_seen >= 1, 2), "sender stream was not read"
+        s.close()
+    finally:
+        eng.stop()
+
+
 def test_original_dst_none_on_direct_connection_and_own_ips():
     """SO_ORIGINAL_DST returns None for a non-redirected socket (falls back to the
     configured receiver), and our own-IP guard includes loopback."""

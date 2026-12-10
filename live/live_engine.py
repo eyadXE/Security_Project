@@ -75,17 +75,32 @@ def _peer_closed_message(target, port):
             f"line for its own error")
 
 
+def _quiet_close(sock):
+    """Close a socket and unblock any thread stuck in send()/recv() on it."""
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+    try:
+        sock.close()
+    except Exception:
+        pass
+
+
 def _make_server(port, retries=8, delay=0.5):
     """Bind a listening socket, retrying briefly so a just-released port (or a
-    previous session still shutting down) doesn't cause 'Address already in use'."""
+    previous session still shutting down) doesn't cause 'Address already in use'.
+
+    Deliberately no SO_REUSEPORT: two live listeners on the same port would split
+    incoming connections between them (two receivers/two MITMs), which is not what
+    this demo wants.
+    """
     last = None
     for _ in range(retries):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        except (AttributeError, OSError):
-            pass
         try:
             srv.bind(("0.0.0.0", port)); srv.listen(1); srv.settimeout(1.0)
             return srv
@@ -144,11 +159,21 @@ class SenderEngine(_Base):
         self.port = int(port)
         self.cipher = cipher
         self.key = crypto_core.generate_key(cipher)
+        self._sock = None
+
+    def stop(self):
+        """Close the data socket too, so a hidden old stream cannot survive a
+        target change / Stop and keep feeding the receiver from a stale sender."""
+        self.running = False
+        _quiet_close(self._sock)
+        self._sock = None
+        super().stop()
 
     def _run(self):
         try:
             self.state = "connecting"
             sock = socket.create_connection((self.target, self.port), timeout=10)
+            self._sock = sock
             sp.send_handshake(sock, self.key, self.cipher)
             self.state = "streaming"
 
@@ -160,23 +185,32 @@ class SenderEngine(_Base):
                 try:
                     sp.send_frame(sock, self.key, pcm, self.cipher)
                 except Exception as exc:
-                    self.error = (_peer_closed_message(self.target, self.port)
-                                  if isinstance(exc, ConnectionResetError) else str(exc))
+                    if self.running:      # a user-requested Stop must not look like an error
+                        self.error = (_peer_closed_message(self.target, self.port)
+                                      if isinstance(exc, ConnectionResetError) else str(exc))
                     raise sd.CallbackStop
 
             with sd.InputStream(samplerate=sp.SAMPLE_RATE, channels=sp.CHANNELS,
                                 dtype=sp.DTYPE, blocksize=sp.BLOCK, callback=cb):
                 while self.running:
                     time.sleep(0.1)
-            sp.end_stream(sock); sock.close()
+            try:
+                sp.end_stream(sock)
+            except Exception:
+                pass
+            _quiet_close(sock)
         except ConnectionRefusedError:
-            self.error = (f"nothing is listening at {self.target}:{self.port} — "
-                          f"start the Receiver (or MITM) FIRST, then the sender")
+            if self.running:
+                self.error = (f"nothing is listening at {self.target}:{self.port} — "
+                              f"start the Receiver (or MITM) FIRST, then the sender")
         except ConnectionResetError:
-            self.error = _peer_closed_message(self.target, self.port)
+            if self.running:
+                self.error = _peer_closed_message(self.target, self.port)
         except OSError as exc:
             import errno as _errno
-            if exc.errno in (_errno.EHOSTUNREACH, _errno.ENETUNREACH):
+            if not self.running:
+                pass
+            elif exc.errno in (_errno.EHOSTUNREACH, _errno.ENETUNREACH):
                 self.error = (f"no route to {self.target} — this is a NETWORK problem, not the "
                               f"app. Check both laptops are on the same Wi-Fi and that "
                               f"{self.target} is the receiver's CURRENT IP (`hostname -I`). If "
@@ -190,8 +224,11 @@ class SenderEngine(_Base):
             else:
                 self.error = f"could not reach {self.target}:{self.port} ({exc})"
         except Exception as exc:
-            self.error = str(exc)
+            if self.running:
+                self.error = str(exc)
         finally:
+            _quiet_close(self._sock)
+            self._sock = None
             self.state = "stopped"
             self.running = False
             self.level = 0.0
@@ -241,10 +278,7 @@ class ReceiverEngine(_Base, _PlaybackMixin):
     def stop(self):
         conn = self._conn
         if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            _quiet_close(conn)
             self._conn = None
         super().stop()
 
@@ -271,10 +305,7 @@ class ReceiverEngine(_Base, _PlaybackMixin):
                         self.error = str(exc)
                 finally:
                     self._conn = None
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+                    _quiet_close(conn)
                     self.sender_ip = ""
                     self.cipher_name = ""
                     self._key = None
@@ -419,12 +450,8 @@ class MitmEngine(_Base, _PlaybackMixin):
         self.injecting = False
         # close the data sockets FIRST so the worker exits its blocking read,
         # then let the base class close the listener and join the thread.
-        for sock in (self._conn, self._fwd):
-            try:
-                if sock is not None:
-                    sock.close()
-            except Exception:
-                pass
+        _quiet_close(self._conn)
+        _quiet_close(self._fwd)
         self._conn = None
         self._fwd = None
         super().stop()
@@ -483,12 +510,8 @@ class MitmEngine(_Base, _PlaybackMixin):
             if self.running:
                 self.error = str(exc)
         finally:
-            for sock in (self._conn, self._fwd):
-                try:
-                    if sock is not None:
-                        sock.close()
-                except Exception:
-                    pass
+            _quiet_close(self._conn)
+            _quiet_close(self._fwd)
             self._conn = self._fwd = None
             if self._srv is not None:
                 try:
@@ -525,16 +548,28 @@ class MitmEngine(_Base, _PlaybackMixin):
         # connect onward to the real receiver (so the victim still works)
         self.relay_target = f"{self.receiver_ip}:{self.receiver_port}"
         fwd = None
-        try:
-            fwd = socket.create_connection((self.receiver_ip, self.receiver_port), timeout=10)
-            sp.send_handshake(fwd, key, cipher, hs["rate"], hs["channels"])
-            self._fwd = fwd
-            self.relay_ok = True
-        except Exception as exc:
-            self.error = (f"intercepted OK, but relay to {self.relay_target} failed "
-                          f"({exc}) — the receiver won't hear audio; pick the real "
-                          f"receiver in Phase ①")
-            fwd = None
+        if not self.receiver_ip:
+            self.error = ("no receiver selected — pick the RECEIVER device in Phase ①. "
+                          "The sender stays connected, but there is nowhere to relay.")
+        elif (self.receiver_ip in _own_ips()
+              and self.receiver_port == self.listen):
+            # Relay target == our own listener: this would accept our forwarded
+            # connection as a second "sender" and loop forever.
+            self.error = (f"the receiver is set to this MITM's own listener "
+                          f"({self.relay_target}) — pick the real receiver device in "
+                          f"Phase ①; relaying to yourself would loop.")
+        else:
+            try:
+                fwd = socket.create_connection((self.receiver_ip, self.receiver_port),
+                                               timeout=10)
+                sp.send_handshake(fwd, key, cipher, hs["rate"], hs["channels"])
+                self._fwd = fwd
+                self.relay_ok = True
+            except Exception as exc:
+                self.error = (f"intercepted OK, but relay to {self.relay_target} failed "
+                              f"({exc}) — the receiver won't hear audio; pick the real "
+                              f"receiver in Phase ①")
+                fwd = None
 
         # local playback is BEST-EFFORT: a MITM laptop with no working speaker
         # must still intercept and relay. Never let audio kill the attack.
@@ -572,6 +607,36 @@ class MitmEngine(_Base, _PlaybackMixin):
         clone_thread = threading.Thread(target=clone_streamer, daemon=True)
         clone_thread.start()
 
+        # Relay through a tiny queue + its own thread. If the receiver is slow,
+        # absent or stops reading, the blocking SEND happens here — never in the
+        # loop that reads the sender. The victim's mic must keep flowing.
+        relay_q = queue.Queue(maxsize=8)
+        relay_stop = threading.Event()
+        relay_thread = None
+
+        def relay_worker():
+            while self.running and not relay_stop.is_set():
+                try:
+                    item = relay_q.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    break
+                if relay_stop.is_set() or self.cut or fwd is None:
+                    continue
+                nonce, tag, ct = item
+                try:
+                    with self._send_lock:
+                        sp.send_raw_frame(fwd, nonce, tag, ct)
+                    self.frames_relayed += 1
+                except Exception as exc:
+                    if self.running and not relay_stop.is_set():
+                        self.error = f"relay dropped: {exc}"
+
+        if fwd is not None:
+            relay_thread = threading.Thread(target=relay_worker, daemon=True)
+            relay_thread.start()
+
         try:
             while self.running:
                 frame = sp.read_frame(conn)
@@ -587,32 +652,34 @@ class MitmEngine(_Base, _PlaybackMixin):
                 else:
                     pcm = ct
                 self._play(pcm)
-                # PASSIVE: relay the real frames unchanged. ACTIVE/CUT: the clone
-                # thread owns the forward socket instead, so nothing real leaks.
-                if fwd is not None and not self.cut:
+                # PASSIVE: queue the real frame for the relay thread. ACTIVE/CUT:
+                # the clone thread owns the forward socket, so nothing real leaks.
+                if fwd is not None and relay_thread is not None and not self.cut:
                     try:
-                        with self._send_lock:
-                            sp.send_raw_frame(fwd, nonce, tag, ct)
-                        self.frames_relayed += 1
-                    except Exception as exc:
-                        self.error = f"relay dropped: {exc}"
+                        relay_q.put_nowait((nonce, tag, ct))
+                    except queue.Full:
+                        pass
         finally:
             clone_stop.set()
+            relay_stop.set()
+            try:
+                relay_q.put_nowait(None)
+            except queue.Full:
+                pass
+            # Closing the forward socket also unblocks a relay/clone send that is
+            # stuck on a slow receiver, so the sender loop can exit promptly.
+            _quiet_close(fwd)
             try:
                 clone_thread.join(timeout=1.0)
             except Exception:
                 pass
+            if relay_thread is not None:
+                try:
+                    relay_thread.join(timeout=1.0)
+                except Exception:
+                    pass
             if out is not None:
                 try:
                     out.stop(); out.close()
-                except Exception:
-                    pass
-            if fwd is not None:
-                try:
-                    sp.end_stream(fwd)
-                except Exception:
-                    pass
-                try:
-                    fwd.close()
                 except Exception:
                     pass

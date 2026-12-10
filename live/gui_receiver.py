@@ -5,6 +5,7 @@ Run:  streamlit run gui_receiver.py
 """
 import os
 import sys
+import threading
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
 for _p in (_HERE, _ROOT):          # live/ (siblings) + repo root (crypto_core)
@@ -30,11 +31,29 @@ port = st.number_input("Listen port", min_value=1024, max_value=65535, value=123
 
 
 @st.cache_resource
+def _engine_slot():
+    """ONE receiver engine per process; changing the port stops the old listener."""
+    return {"engine": None, "port": None, "lock": threading.Lock()}
+
+
 def get_engine(p):
-    return ReceiverEngine(p)
+    slot = _engine_slot()
+    p = int(p)
+    with slot["lock"]:
+        e = slot["engine"]
+        if e is None or slot["port"] != p:
+            if e is not None:
+                e.stop()
+            e = ReceiverEngine(p)
+            slot["engine"] = e
+            slot["port"] = p
+        return e
 
 
 eng = get_engine(int(port))
+
+st.caption("One listener is kept. Changing the port stops the old one, so two receiver "
+           "windows can never split the sender's connection.")
 
 c1, c2, c3 = st.columns(3)
 if c1.button("▶ Start listening", type="primary", use_container_width=True):
@@ -65,7 +84,8 @@ def live_view():
         st.warning("No local speaker available — the stream is still received and decrypted, "
                    "but this laptop won't play it.")
     st.caption(f"State: **{e.state}**"
-               + (f" · sender `{e.sender_ip}` · {e.cipher_name}" if e.sender_ip else "")
+               + (f" · receiving from `{e.sender_ip}` (the MITM when intercepted)"
+                  f" · {e.cipher_name}" if e.sender_ip else "")
                + (f" · ⚠️ {e.error}" if e.error else ""))
     st.caption("Press **🔓 Decrypted** above to turn the static into clear speech.")
 
