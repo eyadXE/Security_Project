@@ -31,7 +31,7 @@ pytest.importorskip("numpy")
 import crypto_core                      # noqa: E402
 import stream_proto as sp              # noqa: E402
 import live_engine                     # noqa: E402
-from live_engine import MitmEngine     # noqa: E402
+from live_engine import MitmEngine, ReceiverEngine     # noqa: E402
 
 BLOCK_BYTES = sp.BLOCK * 2 * sp.CHANNELS   # bytes in one int16 mono frame
 
@@ -72,25 +72,26 @@ class FakeReceiver:
         self._t.start()
 
     def _run(self):
-        try:
-            conn, _ = self._srv.accept()
-        except Exception:
-            return
-        hs = sp.read_handshake(conn)
-        if not hs:
-            conn.close()
-            return
-        self.key, self.cipher = hs["key"], hs["cipher"]
         while self.running:
-            fr = sp.read_frame(conn)
-            if fr is None:
-                break
-            nonce, tag, ct = fr
             try:
-                self.frames.append(sp.decrypt_frame(self.key, nonce, tag, ct, self.cipher))
+                conn, _ = self._srv.accept()
             except Exception:
-                self.frames.append(ct)
-        conn.close()
+                return
+            hs = sp.read_handshake(conn)
+            if not hs:
+                conn.close()
+                continue
+            self.key, self.cipher = hs["key"], hs["cipher"]
+            while self.running:
+                fr = sp.read_frame(conn)
+                if fr is None:
+                    break
+                nonce, tag, ct = fr
+                try:
+                    self.frames.append(sp.decrypt_frame(self.key, nonce, tag, ct, self.cipher))
+                except Exception:
+                    self.frames.append(ct)
+            conn.close()
 
     def stop(self):
         self.running = False
@@ -232,6 +233,87 @@ def test_mitm_without_handshake_reports_error_not_crash():
         junk.close()
         # engine must not have stolen a (bogus) key and must still be alive/stoppable
         assert eng.stolen_key == ""
+    finally:
+        eng.stop()
+        recv.stop()
+
+
+def test_receiver_keeps_receiving_without_speaker(monkeypatch):
+    """A laptop with no audio output must not drop the sender (WinError 10054)."""
+    port = _free_port()
+    eng = ReceiverEngine(port)
+
+    def no_speaker():
+        raise RuntimeError("no output device")
+
+    monkeypatch.setattr(eng, "_make_output", no_speaker)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender", 3), eng.error
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sp.send_handshake(s, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.state == "receiving", 3), eng.error
+        assert _wait(lambda: not eng.audio_ok, 2)
+        frame = b"\x10\x20" * sp.BLOCK
+        for _ in range(3):
+            sp.send_frame(s, key, frame, crypto_core.CIPHER_AES)
+            time.sleep(0.05)
+        assert eng.running and eng.state == "receiving"
+        assert "speaker" in eng.error.lower()
+        s.close()
+    finally:
+        eng.stop()
+
+
+def test_receiver_keeps_listening_for_reconnects(monkeypatch):
+    port = _free_port()
+    eng = ReceiverEngine(port)
+
+    def no_speaker():
+        raise RuntimeError("no output device")
+
+    monkeypatch.setattr(eng, "_make_output", no_speaker)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender", 3), eng.error
+        k1 = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s1 = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sp.send_handshake(s1, k1, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.state == "receiving", 3), eng.error
+        s1.close()
+        assert _wait(lambda: eng.state == "waiting for sender", 3), eng.error
+        k2 = crypto_core.generate_key(crypto_core.CIPHER_DES)
+        s2 = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sp.send_handshake(s2, k2, crypto_core.CIPHER_DES)
+        assert _wait(lambda: eng.cipher == crypto_core.CIPHER_DES, 3), eng.error
+        assert eng.running
+        s2.close()
+    finally:
+        eng.stop()
+
+
+def test_mitm_accepts_sender_reconnect_after_stop_start():
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+        k1 = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s1 = _open_sender("127.0.0.1", lport, k1, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.stolen_key == k1.hex(), 3), eng.error
+        s1.close()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+
+        k2 = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s2 = _open_sender("127.0.0.1", lport, k2, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.stolen_key == k2.hex(), 3), eng.error
+        assert _wait(lambda: eng.relay_ok, 3), eng.error
+        frame = b"\x33" * BLOCK_BYTES
+        sp.send_frame(s2, k2, frame, crypto_core.CIPHER_AES)
+        assert _wait(lambda: frame in recv.frames, 4), "second stream was not relayed"
+        s2.close()
     finally:
         eng.stop()
         recv.stop()

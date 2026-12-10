@@ -61,6 +61,9 @@ def live_view():
         color = "#ff5a5a"
     st.write("")
     level_bar(e.level if running else 0.0, color)
+    if not e.audio_ok:
+        st.warning("No local speaker available — the stream is still received and decrypted, "
+                   "but this laptop won't play it.")
     st.caption(f"State: **{e.state}**"
                + (f" · sender `{e.sender_ip}` · {e.cipher_name}" if e.sender_ip else "")
                + (f" · ⚠️ {e.error}" if e.error else ""))

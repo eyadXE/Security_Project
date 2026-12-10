@@ -44,13 +44,20 @@ the mic is allowed.)
    back and forth to show encryption at work.
 
 ### B. With the man-in-the-middle
-1. Put the MITM in the path — real **ARP spoofing** (sender streams to the
-   receiver's IP; the dashboard's §D commands redirect it to you), **or** simply
-   set the sender's target to the **MITM's IP** (Direct mode).
+**Order matters: listener → redirect → fresh sender connection.**
+1. **Receiver** → **▶ Start listening**.
 2. **MITM GUI** → in **① Get in the middle** pick the real receiver, choose
-   **Passive** or **Active**, and run the spoofing command (or `spoof.sh`).
-3. **Sender** starts speaking; **Receiver** is listening.
-4. Press **▶ Start intercepting** at the top of the MITM page.
+   **Passive** or **Active**, then press **▶ Start intercepting** at the top.
+   The listener must be up **before** the sender connects, or the redirected
+   connection is reset (WinError 10054) and nothing is intercepted.
+3. Put the MITM in the path — real **ARP spoofing** (sender streams to the
+   receiver's IP; the dashboard's §D commands / `spoof.sh` redirect it to you),
+   **or** simply set the sender's target to the **MITM's IP** (Direct mode).
+4. **Sender** → start speaking. In ARP mode, **⏹ Stop → ▶ Start** the sender
+   after the redirect is live so a fresh connection hits it.
+
+The MITM and receiver now keep listening after a stream ends, so restarting the
+sender reconnects without restarting the other apps.
 
 ### ② Passive — listen & decrypt
 - The MITM relays the sender's real stream to the receiver unchanged.

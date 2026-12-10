@@ -16,12 +16,9 @@
 #
 # The sender dials the RECEIVER at <receiver_port>; iptables redirects those
 # connections into the MITM app at <listen_port> (default: same as the receiver
-# port). The MITM app must bind the listen port.
-#
-# Then, in ANOTHER terminal, run the MITM app:
-#   ./run.sh mitm                                  # the GUI
-#   # or the terminal version:
-#   python3 live_mitm.py --receiver <receiver_ip>  # (--clone voice.wav for active)
+# port). The MITM app must be running AND already listening on <listen_port>
+# (press "Start intercepting" first) — otherwise the redirected connection is
+# reset and the sender reports "connection forcibly closed" (WinError 10054).
 # =============================================================================
 set -u
 
@@ -37,6 +34,16 @@ fi
 if [ "$(id -u)" -ne 0 ]; then
   echo "run me with sudo, e.g.  sudo $0 $IFACE $SENDER $RECEIVER $PORT_R $PORT_L"
   exit 1
+fi
+
+if command -v ss >/dev/null 2>&1; then
+  if ! ss -ltn 2>/dev/null | awk 'NR > 1 {print $4}' | grep -qE "[:.]$PORT_L$"; then
+    echo "[!] nothing is listening on TCP port $PORT_L on this laptop."
+    echo "    Start the MITM app and press 'Start intercepting' FIRST, then run me again."
+    echo "    Without a listener, iptables redirects the sender's fresh connection to a"
+    echo "    closed port, the sender is reset (WinError 10054), and nothing is captured."
+    exit 1
+  fi
 fi
 
 cleanup() {
@@ -74,13 +81,12 @@ fi
 
 echo
 echo "============================================================"
-echo "  Now, in ANOTHER terminal, start the MITM app:"
-echo "     cd $(pwd) && ./run.sh mitm        # GUI"
-echo "     # or:  python3 live_mitm.py --receiver $RECEIVER --listen $PORT_L --receiver-port $PORT_R"
-echo "  In the GUI use listen port $PORT_L and receiver port $PORT_R."
+echo "  Listener detected on port $PORT_L — good."
+echo "  In the MITM GUI use listen port $PORT_L and receiver port $PORT_R."
 echo "  On the SENDER, set Receiver IP = $RECEIVER (the REAL receiver)"
 echo "  and port = $PORT_R, then Stop→Start the sender so a fresh"
 echo "  connection hits the redirect."
+echo "  The RECEIVER must be in 'Start listening'."
 echo "  Press Ctrl+C here to STOP the attack and restore the network."
 echo "============================================================"
 echo
