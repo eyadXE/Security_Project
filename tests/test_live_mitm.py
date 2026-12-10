@@ -170,6 +170,54 @@ def test_mitm_active_injects_clone_and_suppresses_real_voice():
         recv.stop()
 
 
+def test_mitm_cut_then_inject_then_restore_is_explicit():
+    """The operator flow: relay real voice → CUT → send clone → RESTORE real voice."""
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    try:
+        clone_pcm = b"\x7f\x10" * sp.BLOCK
+        eng._clone_frames = sp.pcm_to_frames(clone_pcm)
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        real_1 = b"\xAA" * BLOCK_BYTES
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.relay_ok, 3), eng.error
+
+        # PASSIVE: the real frame is relayed unchanged
+        sp.send_frame(s, key, real_1, crypto_core.CIPHER_AES)
+        assert _wait(lambda: real_1 in recv.frames, 4), "passive relay did not deliver"
+
+        # CUT: further real frames are held back (receiver hears silence)
+        eng.cut_channel()
+        seen = len(recv.frames)
+        sp.send_frame(s, key, b"\xBB" * BLOCK_BYTES, crypto_core.CIPHER_AES)
+        time.sleep(0.4)
+        assert len(recv.frames) == seen, "a real frame leaked through after the cut"
+
+        # INJECT: the clone starts flowing instead
+        eng.start_injection()
+        assert _wait(lambda: len(recv.frames) > seen, 4), "clone injection produced nothing"
+        clone_frames = set(eng._clone_frames)
+        assert all(f in clone_frames for f in recv.frames[seen:]), \
+            "receiver heard something other than the clone while injecting"
+
+        # RESTORE: the real voice is relayed again
+        eng.restore_channel()
+        time.sleep(0.2)
+        marker = len(recv.frames)
+        real_2 = b"\xCC" * BLOCK_BYTES
+        sp.send_frame(s, key, real_2, crypto_core.CIPHER_AES)
+        assert _wait(lambda: real_2 in recv.frames[marker:], 4), \
+            "restore did not bring the real voice back"
+        assert not eng.cut and not eng.injecting
+    finally:
+        eng.stop()
+        recv.stop()
+
+
 def test_mitm_without_handshake_reports_error_not_crash():
     """A bare TCP connection (no LIVE handshake) must be handled gracefully."""
     rport, lport = _free_port(), _free_port()

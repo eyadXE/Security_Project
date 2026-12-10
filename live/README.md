@@ -45,16 +45,29 @@ the mic is allowed.)
 
 ### B. With the man-in-the-middle
 1. Put the MITM in the path — real **ARP spoofing** (sender streams to the
-   receiver's IP; the dashboard's §C commands redirect it to you), **or** simply set
-   the sender's target to the **MITM's IP**.
-2. **MITM GUI** → Real receiver IP, listen port 12348, receiver port 12348 →
-   **upload the cloned WAV** (made in the dashboard ③ Clone) → **▶ Start intercepting**.
+   receiver's IP; the dashboard's §D commands redirect it to you), **or** simply
+   set the sender's target to the **MITM's IP** (Direct mode).
+2. **MITM GUI** → in **① Get in the middle** pick the real receiver, choose
+   **Passive** or **Active**, and run the spoofing command (or `spoof.sh`).
 3. **Sender** starts speaking; **Receiver** is listening.
-4. On the MITM:
-   - **🔓 Eavesdrop** — you hear the sender too (noise → clear; you stole the key).
-   - **😈 Active attack** — stops relaying the real voice and streams the **clone**
-     to the receiver, re-encrypted with the stolen key. The receiver (decrypting)
-     now hears the fabricated message, live.
+4. Press **▶ Start intercepting** at the top of the MITM page.
+
+### ② Passive — listen & decrypt
+- The MITM relays the sender's real stream to the receiver unchanged.
+- Locally you hear **noise** (the raw ciphertext) until you press **🔓 Decrypt**;
+  then the same live stream becomes clear speech. The receiver is unaffected.
+- This is the eavesdropping demonstration: the key was stolen in the clear, so
+  encryption alone did not stop the attacker.
+
+### ③ Active — clone & inject
+1. Load a clone: the **default sample** (`samples/example_voice.wav`) is loaded
+   automatically; you can also upload/record a WAV, or generate one with XTTS.
+2. Press **✂️ Cut the connection** — the real sender is suppressed (the receiver
+   goes silent; it is NOT auto-cut when you merely select Active).
+3. Press **▶️ Start cloned voice** — the clone is streamed to the receiver,
+   re-encrypted with the stolen key. The receiver (decrypting) now hears the
+   fabricated message, live.
+4. Press **⏹ Restore real voice** at any time to resume the genuine stream.
 
 ### The clone is made *before* the attack
 Generate it once in the main dashboard — **③ Clone voice** (type text → sender's
