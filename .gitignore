@@ -12,3 +12,7 @@ Documents_Sepcs/
 # MITM captured audio (never commit intercepted data)
 captures/
 captures_demo/
+live/_clone.wav
+live/_voice_reference.wav
+live/_voice_cache/
+live/_benchmark.wav

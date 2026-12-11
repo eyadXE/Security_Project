@@ -28,6 +28,7 @@ Examples
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import time
@@ -54,7 +55,7 @@ def scan_networks():
         return []
     nets, seen = [], set()
     for line in out.splitlines():
-        parts = [p.replace("\\:", ":") for p in line.split(":")]
+        parts = [p.replace("\\:", ":") for p in re.split(r"(?<!\\):", line)]
         if len(parts) < 3 or not parts[0]:
             continue
         ssid = parts[0]
@@ -85,7 +86,7 @@ def connected_to(ssid):
         out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "dev", "wifi"],
                              capture_output=True, text=True, timeout=10).stdout
         for line in out.splitlines():
-            parts = line.split(":")
+            parts = [p.replace("\\:", ":") for p in re.split(r"(?<!\\):", line)]
             if len(parts) >= 2 and parts[0] == "yes" and parts[1] == ssid:
                 return True
     except Exception:

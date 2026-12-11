@@ -1,0 +1,12 @@
+# Optional live voice conversion (OpenVoice v2 / FreeVC) for Phase 3.
+#
+# On the GTX 1050 Ti (Pascal sm_61) install the CUDA 11.8 build of PyTorch
+# FIRST, then this file. Do not use torch 2.8+ cu128 or CUDA 13 builds.
+#
+#   uv pip install torch==2.6.0 torchaudio==2.6.0 \
+#     --index-url https://download.pytorch.org/whl/cu118
+#   uv pip install -r live/requirements-voice.txt
+#
+# The torch line is intentionally absent so pip cannot replace the cu118 build.
+coqui-tts>=0.27
+soundfile>=0.14

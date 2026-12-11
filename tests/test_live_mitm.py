@@ -394,3 +394,97 @@ def test_original_dst_none_on_direct_connection_and_own_ips():
         assert od is None or od[0] in live_engine._own_ips()
     finally:
         c.close(); conn.close(); srv.close()
+
+
+def test_active_mode_auto_cuts_then_live_voice_then_restore():
+    """Active mode: silence immediately after interception, live PCM replaces it."""
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    try:
+        eng.set_mode("active")
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.relay_ok, 3), eng.error
+        assert eng.cut, "active mode did not auto-cut the real sender"
+
+        real = b"\x11" * BLOCK_BYTES
+        for _ in range(3):
+            sp.send_frame(s, key, real, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.frames_seen >= 3, 3)
+        time.sleep(0.5)
+        assert real not in recv.frames, "real voice leaked after active auto-cut"
+
+        live_pcm = b"\x22\x33" * sp.BLOCK
+        eng.live_active = True
+        eng.push_live_pcm(live_pcm)
+        assert _wait(lambda: live_pcm in recv.frames, 4), \
+            "live PCM never reached the receiver"
+        assert eng.live_frames >= 1
+
+        eng.live_active = False
+        eng.restore_channel()
+        marker = len(recv.frames)
+        restored = b"\x44" * BLOCK_BYTES
+        sp.send_frame(s, key, restored, crypto_core.CIPHER_AES)
+        assert _wait(lambda: restored in recv.frames[marker:], 4), \
+            "restore did not bring the real sender back"
+        s.close()
+    finally:
+        eng.stop()
+        recv.stop()
+
+
+def test_original_dst_target_is_used_without_overwriting_configured_receiver(monkeypatch):
+    """REDIRECT auto-detection must not clobber the receiver picked in the GUI."""
+    configured_port, detected_port, lport = _free_port(), _free_port(), _free_port()
+    configured = FakeReceiver(configured_port)
+    detected = FakeReceiver(detected_port)
+    eng = MitmEngine("127.0.0.1", lport, configured_port)
+    monkeypatch.setattr(live_engine, "_own_ips", lambda: set())
+    monkeypatch.setattr(live_engine, "_original_dst",
+                        lambda conn: ("127.0.0.1", detected_port))
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.relay_ok, 3), eng.error
+        frame = b"\x77" * BLOCK_BYTES
+        sp.send_frame(s, key, frame, crypto_core.CIPHER_AES)
+        assert _wait(lambda: frame in detected.frames, 4), \
+            "auto-detected receiver did not receive the relay"
+        assert eng.receiver_ip == "127.0.0.1"
+        assert eng.receiver_port == configured_port
+        assert eng.detected_receiver == ("127.0.0.1", detected_port)
+        assert frame not in configured.frames
+        s.close()
+    finally:
+        eng.stop()
+        configured.stop()
+        detected.stop()
+
+
+def test_mitm_stop_start_accepts_a_fresh_stream():
+    rport, lport = _free_port(), _free_port()
+    recv = FakeReceiver(rport)
+    eng = MitmEngine("127.0.0.1", lport, rport)
+    try:
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+        eng.stop()
+        eng.start()
+        assert _wait(lambda: eng.state == "waiting for sender stream", 3), eng.error
+        key = crypto_core.generate_key(crypto_core.CIPHER_AES)
+        s = _open_sender("127.0.0.1", lport, key, crypto_core.CIPHER_AES)
+        assert _wait(lambda: eng.relay_ok, 3), eng.error
+        frame = b"\x66" * BLOCK_BYTES
+        sp.send_frame(s, key, frame, crypto_core.CIPHER_AES)
+        assert _wait(lambda: frame in recv.frames, 4), "fresh stream was not relayed"
+        s.close()
+    finally:
+        eng.stop()
+        recv.stop()
