@@ -100,7 +100,7 @@ P(body("This project demonstrates the gap between the two by building a complete
 P(body("The contributions of this work are: (i) a reproducible three-laptop testbed for an ARP-spoofing MITM against an encrypted application-layer protocol; (ii) a side-by-side comparison of AES-256 and 56-bit DES under brute-force analysis; (iii) a working active attack that re-encrypts a forged, voice-cloned message with the stolen key; and (iv) a clear articulation of the defensive lesson and the digital-signature countermeasure that closes the gap."));
 
 P(h1("II", "Related Work"));
-P(body("ARP was designed without authentication, which makes ARP cache poisoning a classic enabler of MITM attacks on local networks [1]. Morsy and Nashat propose D-ARP, a detection scheme compatible with the original protocol that identifies ARP-spoofing-based MITM with very low false-positive and false-negative rates [2]; such detection mechanisms are the practical defence against the positioning step used in this paper."));
+P(body("ARP was designed without authentication, which makes ARP cache poisoning a classic enabler of MITM attacks on local networks [1]. Morsy and Nashat propose D-ARP, a detection scheme compatible with the original protocol that identifies ARP-spoofing-based MITM with very low false-positive and false-negative rates [2]; such detection mechanisms are the practical defence against the positioning step used in this paper. More recently, Oei et al. present a comprehensive MitM-ARP detection and handling approach that combines host-side RTT anomaly detection, static entries, and router-side DHCP-leases and “reply-only” ARP mode to revert diverted routes and prevent credential sniffing [8]."));
 P(body("For the cryptography itself, AES is the symmetric block cipher standardized by NIST in FIPS 197 [3], and GCM is the authenticated-encryption mode specified in NIST SP 800-38D [4], which simultaneously provides confidentiality and an integrity tag. The security and performance of GCM were analysed by McGrew and Viega [5]. Crucially, GCM’s guarantees hold only under correct key management and unique nonces; a disclosed key or a reused nonce voids them."));
 P(body("The fragility of short keys is well established: the Electronic Frontier Foundation’s “Deep Crack” machine exhaustively searched the 56-bit DES key space in 1998, recovering a key in 56 hours [6], which motivated the migration to AES. Where keys are derived from human passwords, Hranický et al. show that dictionary and rule-based attacks recover weak passwords from encrypted documents efficiently [7]—the cipher is rarely the weak point; the key or password is."));
 
@@ -141,7 +141,7 @@ P(body("The results isolate the precise failure. AES-256-GCM is not broken; brut
 P(h1("VIII", "Countermeasures and Future Work"));
 P(bullet("Secure key management: never transmit the symmetric key in the clear; establish it via an authenticated key-exchange (e.g., ephemeral Diffie-Hellman) so an on-path attacker cannot learn it."));
 P(bullet("Per-sender digital signatures: each sender signs messages with a private key (RSA/ECDSA); the receiver verifies with the sender’s public key. A stolen symmetric key cannot forge a signature, so the active attack is detected and rejected."));
-P(bullet("Network-layer defences: dynamic ARP inspection, DHCP snooping, static ARP entries, or detection schemes such as D-ARP [2]; client isolation on the access point."));
+P(bullet("Network-layer defences: dynamic ARP inspection, DHCP snooping, static ARP entries, or detection schemes such as D-ARP [2] and the host/router mitigation approach of Oei et al. [8]; client isolation on the access point."));
 P(bullet("Strong ciphers and key derivation: AES-256 over legacy DES, and slow memory-hard KDFs (PBKDF2/scrypt/Argon2) for any password-derived key [7]."));
 
 P(h1("IX", "Conclusion"));
@@ -157,6 +157,7 @@ P(ref(4, "M. Dworkin, “Recommendation for Block Cipher Modes of Operation: Gal
 P(ref(5, "D. McGrew and J. Viega, “The Security and Performance of the Galois/Counter Mode (GCM) of Operation,” in Progress in Cryptology – INDOCRYPT, LNCS 3348, pp. 343–355, 2004."));
 P(ref(6, "Electronic Frontier Foundation, Cracking DES: Secrets of Encryption Research, Wiretap Politics & Chip Design. O’Reilly, 1998."));
 P(ref(7, "R. Hranický, P. Matůš, O. Ryšavý, et al., “Experimental Evaluation of Password Recovery in Encrypted Documents,” in Proc. ICISSP, SciTePress, 2016."));
+P(ref(8, "S. Oei, Y. Suyanto, and R. Pulungan, “A Comprehensive Approach for Detecting and Handling MitM-ARP Spoofing Attacks,” IEEE Access, vol. 13, pp. 115503–115519, 2025."));
 
 // ---- document --------------------------------------------------------------
 const doc = new Document({

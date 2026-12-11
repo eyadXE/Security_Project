@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""CS401 MITM project — slide deck (8 slides)."""
+"""CS401 MITM project — slide deck (9 slides)."""
+import os
 from pptx import Presentation
 from pptx.util import Inches, Pt, Emu
 from pptx.dml.color import RGBColor
@@ -138,7 +139,7 @@ para(tf, "    traffic, not just gateway/internet traffic (this project’s case)
 para(tf, "ip_forward + iptables REDIRECT feed the stream into the proxy;", 19, NAVY, bullet=True, before=8)
 para(tf, "    the proxy recovers the real destination (SO_ORIGINAL_DST).", 19, NAVY, before=2)
 para(tf, "Finding: Wi-Fi client isolation (phone hotspots, many routers) blocks", 19, GREEN, bullet=True, before=8)
-para(tf, "    ARP spoofing — a real network-layer mitigation.", 19, GREEN, before=2)
+para(tf, "    ARP spoofing — a real network-layer mitigation [8].", 19, GREEN, before=2)
 
 # ---- Slide 6: passive + active --------------------------------------------
 s = prs.slides.add_slide(BLANK); bg(s, WHITE); header(s, "Passive & Active Attacks", 6)
@@ -178,8 +179,26 @@ para(tf, "    use authenticated key-exchange (e.g., ephemeral Diffie-Hellman).",
 para(tf, "Fix 2 — Digital signatures (RSA/ECDSA): sender signs, receiver verifies;", 20, WHITE, bullet=True, before=10)
 para(tf, "    a stolen symmetric key cannot forge a signature → forgery detected.", 20, WHITE, before=2)
 para(tf, "Fix 3 — Network defences: dynamic ARP inspection, DHCP snooping,", 20, WHITE, bullet=True, before=10)
-para(tf, "    client isolation, D-ARP detection.", 20, WHITE, before=2)
+para(tf, "    client isolation, D-ARP detection, recent MitM-ARP mitigation [2], [8].", 20, WHITE, before=2)
 para(tf, "Confidentiality and authenticity are independent — you need BOTH.", 20, RGBColor(0x9F,0xC0,0xFF), bullet=True, before=12, italic=True)
 
-prs.save(__file__.rsplit("/", 1)[0] + "/CS401_MITM_Slides.pptx")
+# ---- Slide 9: references ---------------------------------------------------
+s = prs.slides.add_slide(BLANK); bg(s, WHITE); header(s, "Key References", 9)
+refs = [
+    ("[1]", "D. Plummer, “An Ethernet Address Resolution Protocol,” RFC 826, IETF, 1982."),
+    ("[2]", "A. M. Morsy and D. Nashat, “D-ARP: An Efficient Scheme to Detect and Prevent ARP Spoofing,” IEEE Access, vol. 10, pp. 49142–49153, 2022."),
+    ("[3]", "NIST, “Advanced Encryption Standard (AES),” FIPS PUB 197, 2001."),
+    ("[4]", "M. Dworkin, “Recommendation for Block Cipher Modes of Operation: GCM and GMAC,” NIST SP 800-38D, 2007."),
+    ("[5]", "D. McGrew and J. Viega, “The Security and Performance of the Galois/Counter Mode (GCM),” INDOCRYPT, LNCS 3348, pp. 343–355, 2004."),
+    ("[6]", "Electronic Frontier Foundation, Cracking DES. O’Reilly, 1998."),
+    ("[7]", "R. Hranický et al., “Experimental Evaluation of Password Recovery in Encrypted Documents,” Proc. ICISSP, SciTePress, 2016."),
+    ("[8]", "S. Oei, Y. Suyanto, and R. Pulungan, “A Comprehensive Approach for Detecting and Handling MitM-ARP Spoofing Attacks,” IEEE Access, vol. 13, pp. 115503–115519, 2025."),
+]
+tf = box(s, 0.7, 1.6, 12.0, 5.6)
+for i, (num, text) in enumerate(refs):
+    color = GREEN if num == "[8]" else NAVY
+    bold = num == "[8]"
+    para(tf, f"{num}  {text}", 12, color, bold=bold, before=7)
+
+prs.save(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CS401_MITM_Slides.pptx"))
 print("wrote CS401_MITM_Slides.pptx  —", len(prs.slides.__iter__.__self__._sldIdLst), "slides")

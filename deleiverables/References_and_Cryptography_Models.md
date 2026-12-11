@@ -14,6 +14,7 @@ These map directly to the rubric items. Full discussion is in **CS401_MITM_Paper
 5. D. McGrew and J. Viega, "The Security and Performance of the Galois/Counter Mode (GCM)," *INDOCRYPT*, LNCS 3348, pp. 343–355, 2004. — Security analysis of GCM.
 6. Electronic Frontier Foundation, *Cracking DES*, O'Reilly, 1998. — "Deep Crack" brute-forced the 56-bit DES key in 56 hours; why DES is weak.
 7. R. Hranický et al., "Experimental Evaluation of Password Recovery in Encrypted Documents," *ICISSP*, SciTePress, 2016. — The password/KDF is usually the weak point, not the cipher.
+8. S. Oei, Y. Suyanto, and R. Pulungan, "A Comprehensive Approach for Detecting and Handling MitM-ARP Spoofing Attacks," *IEEE Access*, vol. 13, pp. 115503–115519, 2025. — Recent (post-2024) host+router MitM-ARP detection/mitigation; reverts diverted routes and prevents credential sniffing.
 
 ---
 
@@ -31,8 +32,8 @@ These map directly to the rubric items. Full discussion is in **CS401_MITM_Paper
 - Small enough to exhaust: EFF's "Deep Crack" recovered a key in **56 hours (1998)**.
 - Included so the sender can pick DES and show brute force succeeds where it fails against AES-256.
 
-### 3. The threat model + the *missing* model: sender authentication  — refs [1], [2], [7]
-- **Attacker:** active on-path adversary (reads/drops/injects) after ARP poisoning [1], [2].
+### 3. The threat model + the *missing* model: sender authentication  — refs [1], [2], [7], [8]
+- **Attacker:** active on-path adversary (reads/drops/injects) after ARP poisoning [1], [2], [8].
 - **What's sound:** confidentiality (AES-GCM).
 - **What's missing:** nothing cryptographically binds a message to the **sender's identity**. GCM's tag only proves the message came from *someone with the key* — which, once the key leaks, includes the attacker.
 - **Correct additional model:** an asymmetric **digital signature** (RSA/ECDSA) — sender signs with a private key the attacker can't get; receiver verifies with the sender's public key. A stolen symmetric key cannot forge a signature.
